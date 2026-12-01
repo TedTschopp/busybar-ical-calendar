@@ -91,7 +91,20 @@ npm run build
 npm run app:install
 ```
 
-The default build writes `dist/app.mrlunev.ical_calendar.tgz` and `dist/install-ical-calendar.mjs`. The install command applies both components to a connected bar. To build versioned release assets, run `npm run build -- --tgz-name "{id}-{version}.tgz"`. The release workflow uses the version from `src/appmeta/manifest.json` as the Git tag.
+The default build writes `dist/app.mrlunev.ical_calendar.tgz` and `dist/install-ical-calendar.mjs`. The install command applies both components to a connected bar. To build versioned files locally, run `npm run build -- --tgz-name "{id}-{version}.tgz"`.
+
+## Publish a release
+
+Push a three-part version tag on the commit you want to ship. Both `0.7.1` and `v0.7.1` are supported. This example releases the current commit as 0.7.1.
+
+```sh
+git tag 0.7.1
+git push origin 0.7.1
+```
+
+GitHub Actions takes the version from the tag, runs the tests and builds both files. It verifies that the installer contains the exact published `.tgz`, then publishes the release. A matching version heading in [CHANGELOG.md](CHANGELOG.md) supplies the release notes.
+
+You can also publish a version tag from GitHub’s **Releases** page. To retry an existing tag, open **Actions → Release → Run workflow**, select **main**, and enter the tag name. [Release workflow](https://github.com/TedTschopp/busybar-ical-calendar/actions/workflows/release.yml)
 
 ## License
 

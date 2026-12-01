@@ -1,52 +1,108 @@
 name: Release
+run-name: Release ${{ inputs.tag || github.ref_name }}
 
 on:
   push:
-    tags: ["[0-9]*.[0-9]*.[0-9]*"]
+    tags: ["[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+"]
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag, such as 1.2.3 or v1.2.3
+        required: true
+        type: string
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
   release:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Keep the verifier from the workflow revision
+        run: cp tools/verify-release.mjs tools/usb-install.mjs "$RUNNER_TEMP/"
+      - name: Check out the requested tag for a manual retry
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@v5
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version-file: .nvmrc
           cache: npm
+
+      - name: Set the package version from the tag
+        run: |
+          version="${TAG#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Use a BUSY Bar version tag such as 1.2.3 or v1.2.3."
+            exit 1
+          fi
+          manifest=src/appmeta/manifest.json
+          jq --arg version "$version" '.version = $version' "$manifest" > "$RUNNER_TEMP/manifest.json"
+          cp "$RUNNER_TEMP/manifest.json" "$manifest"
+          id=$(jq -er .id "$manifest")
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "ARCHIVE=dist/$id-$version.tgz" >> "$GITHUB_ENV"
+          echo "INSTALLER=dist/install-ical-calendar.mjs" >> "$GITHUB_ENV"
+
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-
-      - name: Build the app and the USB installer
+      - name: Build and check both downloads
         run: |
-          test "$(jq -er .version src/appmeta/manifest.json)" = "$GITHUB_REF_NAME"
-          jq -e '.api_version | length > 0' src/appmeta/manifest.json >/dev/null
           npm run build -- --tgz-name "{id}-{version}.tgz"
-          id=$(jq -er .id src/appmeta/manifest.json)
-          archive="dist/$id-$GITHUB_REF_NAME.tgz"
-          tar -tzf "$archive" > "$RUNNER_TEMP/archive-files"
-          grep -Fx "$id/resources/saved-calendars.html" "$RUNNER_TEMP/archive-files"
-          test "$(node dist/install-ical-calendar.mjs --version)" = "$GITHUB_REF_NAME"
-          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
+          node "$RUNNER_TEMP/verify-release.mjs" "$VERSION" "$ARCHIVE" "$INSTALLER"
+          test "$(node "$INSTALLER" --version)" = "$VERSION"
 
-      - name: Publish the release and both downloads
+      - name: Attach and verify the release assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          installer=dist/install-ical-calendar.mjs
-          if gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/assets"; then
-            if grep -Fxq "$(basename "$ARCHIVE")" "$RUNNER_TEMP/assets" && grep -Fxq "$(basename "$installer")" "$RUNNER_TEMP/assets"; then
-              exit 0
+          metadata="$RUNNER_TEMP/release.json"
+          if gh release view "$TAG" --json isDraft,assets > "$metadata"; then
+            # Keep a published pair across reruns. Rebuilds can have different tar timestamps.
+            if jq -e --arg a "${ARCHIVE##*/}" --arg b "${INSTALLER##*/}" \
+                '(.isDraft == false) and ([.assets[] | select(.state == "uploaded") | .name] | contains([$a, $b]))' "$metadata" >/dev/null; then
+              prior="$RUNNER_TEMP/published-assets"
+              gh release download "$TAG" -p "${ARCHIVE##*/}" -p "${INSTALLER##*/}" -D "$prior"
+              if node "$RUNNER_TEMP/verify-release.mjs" "$VERSION" "$prior/${ARCHIVE##*/}" "$prior/${INSTALLER##*/}"; then
+                exit 0
+              fi
             fi
-            gh release upload "$GITHUB_REF_NAME" "$ARCHIVE" "$installer" --clobber
           else
             notes="$RUNNER_TEMP/release-notes.md"
-            awk -v tag="$GITHUB_REF_NAME" '$1 == "##" { selected = ($2 == tag); next } selected { print }' CHANGELOG.md > "$notes"
+            awk -v version="$VERSION" '$1 == "##" { selected = ($2 == version); next } selected { print }' CHANGELOG.md > "$notes"
             if ! grep -q '[^[:space:]]' "$notes"; then
               echo 'Connect the bar over USB and run `node install-ical-calendar.mjs` with Node.js 24 to install the app and its web manager.' > "$notes"
             fi
-            gh release create "$GITHUB_REF_NAME" "$ARCHIVE" "$installer" --verify-tag \
-              --title "iCal Calendar $GITHUB_REF_NAME" --notes-file "$notes"
+            gh release create "$TAG" --draft --verify-tag --title "iCal Calendar $VERSION" --notes-file "$notes"
           fi
+
+          gh release upload "$TAG" "$ARCHIVE" "$INSTALLER" --clobber
+          gh release view "$TAG" --json assets > "$metadata"
+          for file in "$ARCHIVE" "$INSTALLER"; do
+            digest="sha256:$(sha256sum "$file" | cut -d ' ' -f1)"
+            jq -e --arg name "${file##*/}" --arg digest "$digest" \
+              'any(.assets[]; .name == $name and .state == "uploaded" and .digest == $digest)' "$metadata" >/dev/null
+          done
+
+      - name: Publish the completed draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          draft=$(gh release view "$TAG" --json isDraft --jq .isDraft)
+          if [[ "$draft" == true ]]; then
+            gh release edit "$TAG" --draft=false
+          fi
+          gh release view "$TAG" --json isDraft,url | jq -er 'select(.isDraft == false) | .url'
