@@ -5,7 +5,7 @@ import type { Instance } from "../src/agenda.ts";
 import { currentAlert, nextAlertAt, type AlertSettings } from "../src/alerts.ts";
 import { configFrom } from "../src/config.ts";
 import { backFrame, dayLabel, daySpan, frontFrame, hm, span, timelineXpm } from "../src/screens.ts";
-import { logoXpm } from "../src/logos.ts";
+import { logoPixel, logoXpm } from "../src/logos.ts";
 import { normalizeUrl, vendorOf } from "../src/sources.ts";
 
 const MIN = 60000;
@@ -41,13 +41,13 @@ test("config: groups become sources, empty places are skipped, names default to 
     calendar_4: { url: "https://calendar.google.com/x.ics", name: "", alerts: true },
     general: { alert_minutes: "10", refresh_minutes: "15", sound: false },
   });
-  assert.deepEqual(c.sources.map((s) => [s.index, s.name, s.vendor, s.alerts]), [[0, "iCloud", "apple", true], [2, "Work", "microsoft", false]]);
+  assert.deepEqual(c.sources.map((s) => [s.index, s.name, s.vendor, s.alerts]), [
+    [0, "iCloud", "apple", true], [1, "Work", "microsoft", false], [2, "Google", "google", true],
+  ]);
   assert.equal(c.sources[0].url, "https://p48-caldav.icloud.com/published/2/x");
   assert.equal(c.lead, 10);
   assert.equal(c.refreshMinutes, 15);
   assert.equal(c.sound, false);
-  // Three places: a fourth calendar is not read.
-  assert.equal(c.sources.length, 2);
   assert.equal(normalizeUrl("calendar.google.com/x.ics"), "https://calendar.google.com/x.ics");
   assert.equal(vendorOf("https://calendar.proton.me/api/calendar/v1/url/x/calendar.ics?a=1"), "proton");
 });
@@ -85,6 +85,47 @@ test("screens: times in the bar's zone, day labels, the frame for each state", (
   // One font for the back: a title with diacritics loses them and stays in `normal`.
   assert.ok(back.some((e) => e.type === "text" && (e as { text: string }).text === "Zurich"));
   assert.ok(back.every((e) => e.type !== "text" || (e as { font: string }).font === "normal"));
+});
+
+test("iCloud has 31 distinct eight-pixel dates, including the original 17", () => {
+  const variants = new Set<string>();
+  for (let day = 1; day <= 31; day += 1) {
+    const bitmap = logoXpm("apple", day);
+    const lines = bitmap.split("\n");
+    assert.equal(lines[1], "8 8 4 1");
+    assert.ok(lines.slice(-8).every((row) => row.length === 8));
+    variants.add(bitmap);
+  }
+  assert.equal(variants.size, 31);
+  assert.deepEqual(logoXpm("apple", 17).split("\n").slice(-8), [
+    " rrrrrr ", "rrrrrrrr", "wwwwwwww", "wkwwkkkw", "wkwwwwkw", "wkwwwkww", "wkwwwkww", " wwwwww ",
+  ]);
+  assert.equal(logoPixel("apple", 1, 3, 17), "#1C1C1E");
+  assert.equal(logoPixel("apple", 1, 3, 7), "#FFFFFF");
+  for (const vendor of ["microsoft", "google", "proton", "fastmail", "other"] as const) {
+    assert.equal(logoXpm(vendor, 31), logoXpm(vendor, 1));
+  }
+});
+
+test("iCloud alerts and agenda rows roll over together at the bar's local midnight", () => {
+  const vendors = ["apple"] as const;
+  function checkMidnight(midnight: number, offset: number, previousDay: number, nextDay: number) {
+    const instance = meeting(midnight + 2 * MIN, 30);
+    for (const [now, expectedDay] of [[midnight - 1, previousDay], [midnight, nextDay]]) {
+      const base = { now, offset, agenda: [instance], vendors, browsed: null };
+      const front = frontFrame({ ...base, configured: true, loaded: true, current: null, next: instance,
+        alert: { kind: "soon", instance, key: "soon" }, toast: "" });
+      const back = backFrame({ ...base, showAllDay: true, notice: "", updated: now });
+      const marks = [front.elements.find((e) => e.id === "logo"), back.find((e) => e.id.startsWith("b_g"))];
+      for (const mark of marks) {
+        assert.equal(mark?.type, "xpmbitmap");
+        assert.equal(mark.data, logoXpm("apple", expectedDay));
+      }
+    }
+  }
+  checkMidnight(Date.UTC(2027, 0, 1, 8), -480, 31, 1);
+  checkMidnight(Date.UTC(2028, 1, 28, 18, 15), 345, 28, 29);
+  checkMidnight(Date.UTC(2028, 1, 29, 18, 15), 345, 29, 1);
 });
 
 test("time spans read the way people say them", () => {

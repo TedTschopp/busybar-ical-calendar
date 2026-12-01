@@ -193,8 +193,8 @@ export function helpElements(addresses: readonly WebAddress[], problem: "none" |
     y += TAG_STEP;
   };
 
-  line("title", problem === "broken" ? "The link doesn't work" : "No calendar yet", "bold", WHITE);
-  line("open", addresses.length > 0 ? "Open in a browser:" : "Plug in by USB, open:");
+  line("title", problem === "broken" ? "Availability unknown" : "No calendar yet", "bold", WHITE);
+  line("open", problem === "broken" ? "Check your iCal links at" : addresses.length > 0 ? "Open in a browser:" : "Plug in by USB, open:");
   const list: readonly WebAddress[] =
     addresses.length > 0 ? addresses : [{ how: "USB", address: USB_ADDRESS }];
   list.forEach((a, n) => tag(n, a));
@@ -204,7 +204,7 @@ export function helpElements(addresses: readonly WebAddress[], problem: "none" |
   picture("arrow", arrowX, y + 3, ARROW, WHITE); // centred on the 7 px capitals
   text("app", arrowX + ARROW_W + SPACE, y, "iCal Calendar", "bold", WHITE);
   y += LINE;
-  line("follow", problem === "broken" ? "and paste the iCal link again" : "and paste an iCal link");
+  line("follow", problem === "broken" ? "and check the iCal link" : "Add your iCal link");
 
   return out;
 }

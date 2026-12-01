@@ -32,6 +32,7 @@ export interface IcsEvent {
   /** From DURATION, in ms; -1 when there is none. */
   durationMs: number;
   rrule: string | null;
+  extraRecurrence?: boolean;
   exdates: DateValue[] | null;
   recurrenceId: DateValue | null;
   cancelled: boolean;
@@ -61,6 +62,7 @@ export interface ParseResult {
   zones: Zones;
   /** X-WR-TIMEZONE: the calendar's own zone, for floating times. */
   calendarTz: string;
+  calendarName?: string;
   /** BEGIN:VCALENDAR was read: the body is a calendar at all (not an HTML page). */
   calendar: boolean;
   /** END:VCALENDAR was read: the body is complete. */
@@ -70,6 +72,8 @@ export interface ParseResult {
   /** Events read in full, kept, and dropped for the limits. */
   seen: number;
   overflow: boolean;
+  /** A recurrence the app could not fully expand may add busy time. */
+  unexpanded?: boolean;
 }
 
 /** The widest offset from UTC, as a margin before zones are known. */
@@ -80,7 +84,7 @@ export const MAX_MASTERS = 200;
 const TITLE_MAX = 40;
 
 const WANTED_IN_EVENT = [
-  "UID", "DTSTART", "DTEND", "DURATION", "RRULE", "EXDATE", "RECURRENCE-ID",
+  "UID", "DTSTART", "DTEND", "DURATION", "RRULE", "RDATE", "EXRULE", "EXDATE", "RECURRENCE-ID",
   "STATUS", "TRANSP", "SUMMARY", "LOCATION", "X-MICROSOFT-CDO-BUSYSTATUS", "BEGIN", "END",
 ];
 const WANTED_IN_ZONE = ["TZID", "DTSTART", "TZOFFSETFROM", "TZOFFSETTO", "RRULE", "RDATE", "BEGIN", "END"];
@@ -233,6 +237,7 @@ export class IcsParser {
   private zoneId: string | null = null;
   private observance: Observance | null = null;
   private inCalendar = false;
+  private depth = 0;
 
   private readonly options: ParserOptions;
 
@@ -244,20 +249,30 @@ export class IcsParser {
   wanted = (first: string): boolean => {
     if (this.event !== null) return startsWithAny(first, WANTED_IN_EVENT);
     if (this.zoneId !== null) return startsWithAny(first, WANTED_IN_ZONE);
-    return first.charCodeAt(0) === 66 /* B */ || first.charCodeAt(0) === 69 /* E */ || first.startsWith("X-WR-TIMEZONE");
+    return first.charCodeAt(0) === 66 /* B */ || first.charCodeAt(0) === 69 /* E */ ||
+      first.startsWith("X-WR-TIMEZONE") || (this.depth === 1 && /^(?:NAME|X-WR-CALNAME)[:;]/i.test(first));
   };
 
   line = (line: string): void => {
     const p = splitProperty(line);
     if (p === null) return;
     const name = p.name.toUpperCase();
-    if (name === "BEGIN") this.begin(p.value.trim().toUpperCase());
-    else if (name === "END") this.end(p.value.trim().toUpperCase());
-    else if (this.event !== null) {
+    if (name === "BEGIN") {
+      this.depth += 1;
+      this.begin(p.value.trim().toUpperCase());
+    } else if (name === "END") {
+      this.depth = Math.max(0, this.depth - 1);
+      this.end(p.value.trim().toUpperCase());
+    } else if (this.event !== null) {
       if (this.nested === 0) this.eventProperty(this.event, name, p.params, p.value);
     } else if (this.observance !== null) this.observanceProperty(this.observance, name, p.params, p.value);
     else if (this.zoneId !== null && name === "TZID") this.zoneId = cleanTzid(p.value);
     else if (name === "X-WR-TIMEZONE") this.result.calendarTz = cleanTzid(p.value);
+    else if (this.inCalendar && this.depth === 1 && (name === "NAME" || (name === "X-WR-CALNAME" && !this.result.calendarName))) {
+      // Some services put a subscription URL in this property. Never use one as a display label.
+      const title = text(p.value).replace(/\s+/g, " ").trim();
+      if (title && !/(?:https?|webcals?):\/\//i.test(p.value)) this.result.calendarName = title;
+    }
   };
 
   private begin(what: string): void {
@@ -326,6 +341,10 @@ export class IcsParser {
       case "RRULE":
         e.rrule = value.trim().toUpperCase();
         break;
+      case "RDATE":
+      case "EXRULE":
+        e.extraRecurrence = true;
+        break;
       case "EXDATE": {
         const list = e.exdates || (e.exdates = []);
         const parts = value.split(",");
@@ -374,6 +393,8 @@ export class IcsParser {
   }
 
   private finishEvent(e: IcsEvent): void {
+    if (e.extraRecurrence && !e.cancelled && !e.free) this.result.unexpanded = true;
+    if (isNaN(e.start.wall) && e.cancelled && e.recurrenceId) e.start = e.recurrenceId;
     if (!(e.start.wall === e.start.wall)) return;
     this.result.seen += 1;
     this.result.lastStart = e.start;

@@ -7,7 +7,7 @@
  *   plate, that part takes the plate's border colour.
  * - A meeting is a plate: the service's 4x4 mark (left out when only one calendar is set up), the time, the title
  *   wrapped when the plate is tall enough, otherwise a marquee fading out at the plate's edge. Meetings that overlap
- *   stand side by side, each over the one before it (by 4 px for two, 2 px for three or more) with a light shadow.
+ *   stand side by side in groups of up to three. The wheel shows the group containing the selected meeting.
  * - All-day events open each day: a grey band fading into the black, a row an event with the service's mark.
  * - Hour lines are dots over everything, at 25 % opacity: over a plate they lighten it as Screen would.
  * - The red line is now; its time's colon blinks.
@@ -22,6 +22,7 @@
 
 import type { Instance } from "./agenda.ts";
 import { cleanText, smallText } from "./glyphs.ts";
+import { calendarView, iconGlyph, type CalendarStyle, type Icon } from "./logos.ts";
 import type { Vendor } from "./sources.ts";
 
 const MIN = 60000;
@@ -31,6 +32,8 @@ export const HOUR_PX = 33;
 /** The first midnight line on the page, leaving room for the day's name above it. */
 const TOP = 12;
 const W = 72;
+/** Three readable meeting columns fit on the front display. This limits drawing, not the agenda. */
+const COLUMNS_PER_PAGE = 3;
 /** The picker's row on screen. */
 export const PICK_Y = 8;
 const ALLDAY_TOP = 7;
@@ -62,7 +65,27 @@ const LOOKS: Record<Vendor, Look> = {
   fastmail: { fill: "132A40", lit: "1C3B5A", border: "22507A", text: "#CDE6FFFF", mark: shadowed(["nnnn", "wnnw", "wwww", "nnnn"]), colors: { n: "#0067B9", w: "#FFFFFF" } },
   other: { fill: "24272D", lit: "33373F", border: "4A4F59", text: "#E2E4E8FF", mark: shadowed(["gggg", "wwww", "wkkw", "wwww"]), colors: { g: "#8A8F98", w: "#E8EAED", k: "#5F6368" } },
 };
-const look = (v: Vendor | undefined) => LOOKS[v || "other"];
+const customLooks: Record<string, Look> = {};
+function look(vendor: Vendor, icon?: Icon): Look {
+  const base = LOOKS[vendor];
+  if (!icon) return base;
+  const key = vendor + "/" + icon;
+  if (customLooks[key]) return customLooks[key];
+  const glyph = iconGlyph(icon);
+  const mark: string[] = [];
+  for (let y = 0; y < 5; y++) {
+    let row = "";
+    for (let x = 0; x < 5; x++) {
+      const ink = glyph.compact[y]?.[x] || " ";
+      const shadow = glyph.compact[y - 1]?.[x - 1];
+      row += ink === " " && shadow && shadow !== " " ? "s" : ink;
+    }
+    mark.push(row);
+  }
+  const style = { ...base, mark, colors: glyph.colors };
+  customLooks[key] = style;
+  return style;
+}
 
 /** The border of the plate under the picker: halfway from its own border to near white. */
 function litBorder(border: string): string {
@@ -193,7 +216,8 @@ export interface TimelineInput {
   /** The bar's offset from UTC, minutes. */
   offset: number;
   days: number;
-  vendors: readonly Vendor[];
+  vendors: readonly CalendarStyle[];
+  privateThrough?: number;
   marks: boolean;
   allDay: boolean;
 }
@@ -215,8 +239,9 @@ interface Plate {
   shadow: boolean;
   /** The plates of its cluster under the picker share rows; -1 when alone. */
   cluster: number;
+  page: number;
 }
-interface Row { instance: Instance; y: number; look: Look; title: string }
+interface Row { instance: Instance; y: number; look: Look; title: string; mark: boolean }
 
 let input: TimelineInput;
 let band: number[] = [];
@@ -311,7 +336,9 @@ export function buildTimeline(next: TimelineInput): void {
   for (let d = 0; d < input.days; d += 1) {
     for (let k = 0; k < allDays[d].length; k += 1) {
       const x = allDays[d][k];
-      rows.push({ instance: x, y: dayLine(d) + ALLDAY_TOP + k * ALLDAY_ROW, look: look(input.vendors[x.source]), title: plainTitle(x.title) });
+      const view = calendarView(x, input.vendors, "front", input.privateThrough);
+      rows.push({ instance: x, y: dayLine(d) + ALLDAY_TOP + k * ALLDAY_ROW, look: look(view.vendor, view.icon),
+        title: plainTitle(view.title), mark: input.marks || !!view.icon });
     }
   }
 
@@ -337,7 +364,8 @@ export function buildTimeline(next: TimelineInput): void {
     const cluster = n > 1 ? clusterCount++ : -1;
     for (let k = 0; k < n; k += 1) {
       const x = members[k];
-      const lk = look(input.vendors[x.source]);
+      const view = calendarView(x, input.vendors, "front", input.privateThrough);
+      const lk = look(view.vendor, view.icon);
       const y = pageY(Math.max(x.start, first));
       // A short meeting gets 14 px for its title, but never over the meeting right after it.
       const until = c + 1 < clusters.length ? pageY(clusters[c + 1][0].start) : Infinity;
@@ -346,16 +374,19 @@ export function buildTimeline(next: TimelineInput): void {
       let pw = 62;
       let vis = 62;
       let zo = 0;
-      if (n > 1) {
-        const over = n === 2 ? 4 : 2;
-        const full = Math.floor((62 + (n - 1) * over) / n);
-        px = 1 + k * (full - over);
-        vis = k < n - 1 ? full - over : 62 - (px - 1);
-        pw = k < n - 1 ? full : vis;
-        zo = 10 * k;
+      const page = Math.floor(k / COLUMNS_PER_PAGE);
+      const column = k % COLUMNS_PER_PAGE;
+      const columns = Math.min(COLUMNS_PER_PAGE, n - page * COLUMNS_PER_PAGE);
+      if (columns > 1) {
+        const over = columns === 2 ? 4 : 2;
+        const full = Math.floor((62 + (columns - 1) * over) / columns);
+        px = 1 + column * (full - over);
+        vis = column < columns - 1 ? full - over : 62 - (px - 1);
+        pw = column < columns - 1 ? full : vis;
+        zo = 10 * column;
       }
       // The mark goes when the start time would not fit beside it ("HH:MM" in tiny is 17 px).
-      const mark = input.marks && vis >= 2 + 6 + 17 + 1;
+      const mark = (input.marks || !!view.icon) && vis >= 2 + 6 + 17 + 1;
       const room = vis - (mark ? 9 : 3);
       let time = vis >= 50 ? `${localHM(x.start, input.offset)}-${localHM(x.end, input.offset)}` : localHM(x.start, input.offset);
       while (time.length > 1 && tinyWidth(time) > room) time = time.slice(0, -1);
@@ -367,10 +398,10 @@ export function buildTimeline(next: TimelineInput): void {
         colors.s = "#000000";
         for (const key in lk.colors) colors[key] = lk.colors[key];
       }
-      const title = plainTitle(x.title);
+      const title = plainTitle(view.title);
       // A title line takes 7 px; the first needs the plate 14 px tall.
       const lines = wrap(title, vis - 4, h >= 14 ? Math.floor((h - 14) / 7) + 1 : 0);
-      plates.push({ instance: x, y, h, x: px, w: pw, vis, zo, look: lk, head: xpmOf(head, colors), lines, title, shadow: n > 1 && k > 0, cluster });
+      plates.push({ instance: x, y, h, x: px, w: pw, vis, zo, look: lk, head: xpmOf(head, colors), lines, title, shadow: column > 0, cluster, page });
     }
   }
   plates.sort((a, b) => a.y - b.y);
@@ -446,7 +477,7 @@ export function timelineFrame(scroll: number, now: number, colon: boolean): { wa
   if (covering.length === 1) picked = covering[0];
   else if (covering.length > 1) {
     // Plates under the picker share the rows where exactly they are under it, left to right going down.
-    covering.sort((a, b) => plates[a].x - plates[b].x);
+    covering.sort((a, b) => plates[a].page - plates[b].page || plates[a].x - plates[b].x);
     for (let k = 0; k < visible.length; k += 1) {
       const p = plates[visible[k]];
       if (covering.indexOf(visible[k]) >= 0) continue;
@@ -458,9 +489,14 @@ export function timelineFrame(scroll: number, now: number, colon: boolean): { wa
   }
   for (let r = 0; r < rows.length; r += 1) if (rows[r].y + 2 <= pickRow && pickRow < rows[r].y + ALLDAY_ROW) pickedRow = r;
 
-  // Plates.
-  for (let k = 0; k < visible.length; k += 1) {
-    const i = visible[k];
+  const shownPages: Record<number, number> = {};
+  if (picked >= 0) shownPages[plates[picked].cluster] = plates[picked].page;
+  const shown = visible.filter((i) => {
+    const { cluster, page } = plates[i];
+    if (shownPages[cluster] === undefined) shownPages[cluster] = page;
+    return shownPages[cluster] === page;
+  });
+  for (const i of shown) {
     const p = plates[i];
     const y = p.y - top;
     const lit = i === picked;
@@ -503,9 +539,9 @@ export function timelineFrame(scroll: number, now: number, colon: boolean): { wa
     if (y + ALLDAY_ROW <= 0 || y >= 16) continue;
     const lit = r === pickedRow;
     const v = lit ? "*" : "";
-    const x = input.marks ? 8 : 2;
+    const x = row.mark ? 8 : 2;
     if (lit) want.push({ id: `a${r}`, key: `${y}`, y, v: "", make: () => rect(`a${r}`, 0, y, W, ALLDAY_ROW, "#454956FF", 1) });
-    if (input.marks) want.push({ id: `a${r}m`, key: `${y}`, y, v: "", make: () => xpm(`a${r}m`, xpmOf(row.look.mark, { s: "#000000", ...row.look.colors }), 2, y + 1, 4) });
+    if (row.mark) want.push({ id: `a${r}m`, key: `${y}`, y, v: "", make: () => xpm(`a${r}m`, xpmOf(row.look.mark, { s: "#000000", ...row.look.colors }), 2, y + 1, 4) });
     want.push({ id: `a${r}t`, key: `${y}${v}`, y, v, make: () => text(`a${r}t`, row.title, "small", x, y - 1, lit ? WHITE : FREE_TEXT, 4, { width: W - x - 1, ...MARQUEE }) });
   }
 
@@ -521,9 +557,9 @@ export function timelineFrame(scroll: number, now: number, colon: boolean): { wa
   // Hour numbers: the time at the window's top in the corner, pushed up by the next hour; the part over a plate in its
   // border colour. One image each.
   const plateAt = (row: number) => {
-    for (let k = visible.length - 1; k >= 0; k -= 1) {
-      const p = plates[visible[k]];
-      if (row >= p.y && row < p.y + p.h && p.x + p.w > LABEL_X) return visible[k];
+    for (let k = shown.length - 1; k >= 0; k -= 1) {
+      const p = plates[shown[k]];
+      if (row >= p.y && row < p.y + p.h && p.x + p.w > LABEL_X) return shown[k];
     }
     return -1;
   };
@@ -578,8 +614,10 @@ export function timelineFrame(scroll: number, now: number, colon: boolean): { wa
 }
 
 /** The page of an event the picker opened: its service, time (or "ALL DAY"), how far away, the title. */
-export function eventPage(x: Instance, now: number, vendors: readonly Vendor[], offset: number, dayStart: number, marks: boolean): Element[] {
-  const lk = look(vendors[x.source]);
+export function eventPage(x: Instance, now: number, vendors: readonly CalendarStyle[], offset: number, dayStart: number, marks: boolean, privateThrough = Infinity): Element[] {
+  const view = calendarView(x, vendors, "front", privateThrough);
+  const lk = look(view.vendor, view.icon);
+  marks = marks || !!view.icon;
   const rel = x.allDay ? "ALL DAY" : now < x.start ? `IN ${Math.ceil((x.start - now) / MIN)}M` : now < x.end ? "NOW" : "ENDED";
   const d = Math.floor((x.start - dayStart) / DAY);
   const tx = marks ? 8 : 2;
@@ -592,7 +630,7 @@ export function eventPage(x: Instance, now: number, vendors: readonly Vendor[], 
   els.push(
     text("qt", when, "tiny", tx, 0, x.allDay ? "#C9CCD4FF" : lk.text, 51),
     text("qr", rel, "tiny", 71, 0, !x.allDay && now >= x.start && now < x.end ? RED : LIGHT, 51, { align: "top_right" }),
-    text("ql", plainTitle(x.title), "small", 2, 5, WHITE, 51, { width: 68, ...MARQUEE }),
+    text("ql", plainTitle(view.title), "small", 2, 5, WHITE, 51, { width: 68, ...MARQUEE }),
   );
   return els;
 }

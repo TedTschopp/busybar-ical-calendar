@@ -1,5 +1,5 @@
 /**
- * iCal Calendar for the BUSY Bar: meetings from up to three iCal links, the days ahead
+ * iCal Calendar for the BUSY Bar: meetings from the user's iCal feeds, the days ahead
  * as a timeline on the front (src/timeline.ts), the agenda on the back, and a
  * warning before each meeting.
  *
@@ -14,15 +14,19 @@ import { device } from "@shared/device";
 import { loadValues } from "@shared/settings";
 
 import { instancesOf, mergeAgenda, type Instance } from "./agenda.ts";
-import { currentAlert, nextAlertAt, type Alert, type AlertSettings } from "./alerts.ts";
+import { acknowledged, currentAlert, nextAlertAt, receiptKeys, type Alert, type AlertSettings } from "./alerts.ts";
+import { commonCoverage, nextFreeBlock } from "./availability.ts";
+import { readCalendarList } from "./calendar-list.ts";
+import { calendarDirectory, type CalendarLabel } from "./calendar-directory.ts";
+import { processWebEdits, readLegacyFile, removeLegacyFile, writeDirectory } from "./calendar-files.ts";
+import type { EditState, WebEdit } from "./calendar-edits.ts";
 import { configFrom, type Config } from "./config.ts";
 import { demoAgenda, demoOf } from "./demo.ts";
 import { loadFeed } from "./feed.ts";
 import { ZoneResolver } from "./ics/tz.ts";
 import { helpElements, USB_ADDRESS, type WebAddress } from "./help.ts";
-import { backFrame, dayLabel, frontFrame, hm, type Element } from "./screens.ts";
+import { backFrame, dayLabel, freeFrame, frontFrame, hm, lastCalendarPage, savedCalendarsFrame, type Element } from "./screens.ts";
 import { buildTimeline, clampScroll, eventPage, homeScroll, nowXpm, timelineFrame, type Want } from "./timeline.ts";
-import type { Vendor } from "./sources.ts";
 import { load, save, type Stored } from "./store.ts";
 import manifest from "./appmeta/manifest.json";
 
@@ -30,7 +34,6 @@ const APP = manifest.id;
 const MIN = 60000;
 const DAY = 86400000;
 const TICK_MS = 2000;
-const HORIZON = 7 * DAY;
 /** No network this close to a warning, so the warning is on time. */
 const QUIET_BEFORE_ALERT = 3 * MIN;
 const QUIET_FIRST_READ = 30000;
@@ -46,6 +49,7 @@ let agenda: Instance[] = [];
 /** The bar's offset from UTC in minutes, and its zone's name. */
 let offset = 0;
 let zoneName = "";
+let localZone = new ZoneResolver({}, "", 0);
 let timeCheckedAt = 0;
 let nextRead: number[] = [];
 let failures: number[] = [];
@@ -56,6 +60,11 @@ let scroll = 0;
 let navigated = false;
 let picked: Instance | null = null;
 let opened: Instance | null = null;
+let viewingFree = false;
+let calendarPage: number | null = null;
+let directory: CalendarLabel[] = [];
+let listReadable = false;
+let webState: EditState | undefined;
 let colon = true;
 let lastTurn = 0;
 /** What the timeline was built from: rebuilt when the agenda, the day or the settings change. */
@@ -63,7 +72,7 @@ let builtFor = "";
 let agendaVersion = 0;
 let toast = "";
 let toastUntil = 0;
-let soundFor = "";
+let flashFor = "";
 /** Where the red line was drawn, for the colon's blink. */
 let nowY = -999;
 let stopped = false;
@@ -71,32 +80,37 @@ let stopped = false;
 const report = (e: unknown) => console.error(`${APP}: ${e instanceof Error ? e.message : String(e)}`);
 
 function alertSettings(): AlertSettings {
-  const sources = [false, false, false];
-  for (let i = 0; i < config.sources.length; i += 1) sources[config.sources[i].index] = config.sources[i].alerts;
-  return { lead: config.lead, atStart: config.atStart, sources };
+  return { lead: config.lead, atStart: config.atStart, sound: config.sound, sources: config.sources };
 }
 
-/** The service of each calendar, by its place in the settings. */
-function vendors(): Vendor[] {
-  const out: Vendor[] = ["other", "other", "other"];
-  for (let i = 0; i < config.sources.length; i += 1) out[config.sources[i].index] = config.sources[i].vendor;
-  return out;
+function publishDirectory(): Promise<void> {
+  return listReadable ? writeDirectory(directory, config.sources, webState) : Promise.resolve();
 }
 
 function rebuild(): void {
   agenda = mergeAgenda(stored.sources.map((s) => s.instances));
+  directory = calendarDirectory(config.sources, stored.sources);
+  if (calendarPage !== null) calendarPage = Math.min(calendarPage, lastCalendarPage(directory.length));
+  void publishDirectory().catch(report);
+  // A newly read feed can add privacy to a meeting already open on the front.
+  if (opened) {
+    const previous = opened;
+    const matches = (copy: Instance) => copy.start === previous.start &&
+      ((!!copy.uid && copy.uid === previous.uid) || (copy.end === previous.end && copy.title === previous.title));
+    opened = agenda.find((event) => matches(event) || event.copies?.some(matches)) || null;
+  }
   agendaVersion += 1;
 }
 
 /** Today's local midnight, as an instant. */
 const todayStart = (now: number) => Math.floor((now + offset * MIN) / DAY) * DAY - offset * MIN;
 
-function ensureTimeline(now: number): void {
+function ensureTimeline(now: number, privateThrough: number): void {
   const dayStart = todayStart(now);
-  const key = `${agendaVersion}|${dayStart}|${offset}|${config.allDay}`;
+  const key = `${agendaVersion}|${dayStart}|${offset}|${config.allDay}|${privateThrough}`;
   if (key === builtFor) return;
   builtFor = key;
-  buildTimeline({ agenda, dayStart, offset, days: 7, vendors: vendors(), marks: config.sources.length > 1, allDay: config.allDay });
+  buildTimeline({ agenda, dayStart, offset, days: 7, vendors: config.sources, marks: config.sources.length > 1, allDay: config.allDay, privateThrough });
 }
 
 function notice(now: number): string {
@@ -127,8 +141,12 @@ let parked: Record<string, boolean> = {};
 let parkedCount = 0;
 const PARK = -400;
 const PARK_MAX = 30;
+let drawnLayout = "";
 
 async function sendFront(want: Want[], led: string | null): Promise<void> {
+  // A new list of events can reuse an element ID and position with a different title or service.
+  const rebuilt = drawnLayout !== builtFor;
+  drawnLayout = builtFor;
   const seen: Record<string, boolean> = {};
   const changed: Element[] = [];
   for (let k = 0; k < want.length; k += 1) {
@@ -139,9 +157,9 @@ async function sendFront(want: Want[], led: string | null): Promise<void> {
       parkedCount -= 1;
     }
     const before = frontKey[w.id];
-    if (before === w.key && led === null) continue;
+    if (!rebuilt && before === w.key && led === null) continue;
     let el: Element;
-    if (w.y !== undefined && before !== undefined && frontV[w.id] === w.v) {
+    if (!rebuilt && w.y !== undefined && before !== undefined && frontV[w.id] === w.v) {
       el = frontEl[w.id];
       (el as unknown as { y: number }).y += w.y - frontY[w.id];
     } else el = w.make() as unknown as Element;
@@ -155,15 +173,23 @@ async function sendFront(want: Want[], led: string | null): Promise<void> {
   }
   const gone: string[] = [];
   for (const id in frontKey) if (!seen[id]) gone.push(id);
+  if (rebuilt) {
+    const stale = gone.concat(Object.keys(parked));
+    if (stale.length) await device.DisplayClear({ application_name: APP, element_ids: stale });
+    parked = {};
+    parkedCount = 0;
+  }
   for (let i = 0; i < gone.length; i += 1) {
     const id = gone[i];
-    changed.push({ ...frontEl[id], y: PARK } as unknown as Element);
+    if (!rebuilt) {
+      changed.push({ ...frontEl[id], y: PARK } as unknown as Element);
+      parked[id] = true;
+      parkedCount += 1;
+    }
     delete frontKey[id];
     delete frontEl[id];
     delete frontY[id];
     delete frontV[id];
-    parked[id] = true;
-    parkedCount += 1;
   }
   if (changed.length === 0) return;
   const params: { application_name: string; priority: number; elements: Element[]; led_notification_color?: string } = { application_name: APP, priority: 50, elements: changed };
@@ -192,13 +218,15 @@ const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 async function flash(color: string, key: string): Promise<void> {
   const bg = frontEl.bg;
   if (bg === undefined) return;
-  for (let i = 0; i < FLASHES && soundFor === key && stored.dismissed.indexOf(key) < 0; i += 1) {
+  const active = () => !stopped && flashFor === key && frontEl.bg === bg && !stored.dismissed.includes(key);
+  for (let i = 0; i < FLASHES && active(); i += 1) {
     await device.DisplayDraw({ application_name: APP, priority: 50, elements: [bg], led_notification_color: color });
     await pause(FLASH_ON);
+    if (!active()) return;
     await device.DisplayDraw({ application_name: APP, priority: 50, elements: [bg], led_notification_color: LED_OFF });
     await pause(FLASH_OFF);
   }
-  if (soundFor === key && stored.dismissed.indexOf(key) < 0) await device.DisplayDraw({ application_name: APP, priority: 50, elements: [bg], led_notification_color: color });
+  if (active()) await device.DisplayDraw({ application_name: APP, priority: 50, elements: [bg], led_notification_color: color });
 }
 
 /** After a refused request the screens are unknown: take all of the app's elements away and draw everything again. */
@@ -264,33 +292,45 @@ async function render(): Promise<void> {
       const now = Date.now();
       const settings = alertSettings();
       const alert: Alert | null = config.sources.length > 0 ? currentAlert(agenda, now, settings, stored.dismissed) : null;
-      ensureTimeline(now);
+      const privateFeeds = stored.sources.filter((_, i) => config.sources[i].privateFront);
+      const privateThrough = privateFeeds.length ? commonCoverage(privateFeeds, now, config.refreshMinutes) : Infinity;
+      ensureTimeline(now, privateThrough);
       // The window follows now until someone turns the wheel, and goes back to it after a while without a key.
       if (navigated && now - lastInput > BROWSE_TIMEOUT && opened === null) navigated = false;
       if (!navigated) scroll = homeScroll(now);
       let led: string | null = null;
       // A warning shows unless someone is looking around the timeline or at an event's page.
       const shown = alert !== null && !navigated && opened === null ? alert : null;
-      if (shown !== null && shown.key !== soundFor) {
-        // A new warning: one sound and one blink of the LED, with the frame that shows it.
-        soundFor = shown.key;
-        if (config.sound) {
-          device.PlayAudio({ application_name: APP, stock_path: "shared/sounds/calendar_event_starts.snd" }).catch(report);
-        }
+      if (shown !== null && shown.key !== flashFor) {
+        flashFor = shown.key;
         led = "";
       }
+      // A second feed can request audio later than the first visual reminder.
+      if (shown?.audible && config.sound && !acknowledged(shown.kind, shown.instance, stored.chimed)) {
+        const keys = receiptKeys(shown.kind, shown.instance);
+        stored.chimed.push(...keys);
+        save(stored, now);
+        device.PlayAudio({ application_name: APP, stock_path: "shared/sounds/calendar_event_starts.snd" }).catch((error) => {
+          stored.chimed = stored.chimed.filter((key) => !keys.includes(key));
+          save(stored, Date.now());
+          report(error);
+        });
+      }
       const loaded = stored.sources.some((s) => s.updated > 0 || s.error !== "");
-      const toastNow = now < toastUntil ? toast : "";
+      const toastNow = !shown && now < toastUntil ? toast : "";
       const broken = isBroken();
-      if (toastNow !== "" || config.sources.length === 0 || !loaded || broken || shown !== null) {
+      const free = nextFreeBlock(agenda, now, config.hours, localZone, commonCoverage(stored.sources, now, config.refreshMinutes));
+      if (toastNow !== "" || config.sources.length === 0 || (!viewingFree && (!loaded || broken)) || shown !== null) {
         const front = frontFrame({
-          now, offset, configured: config.sources.length > 0, loaded, broken, alert: shown,
-          current: null, next: null, browsed: null, toast: toastNow, agenda, vendors: vendors(),
+          now, offset, zone: localZone, configured: config.sources.length > 0, loaded, broken, alert: shown,
+          current: null, next: null, browsed: null, toast: toastNow, agenda, vendors: config.sources, privateThrough,
         });
         await sendFront(asWants(front.elements), led === "" ? front.led : null);
-        if (led === "" && front.led !== null) await flash(front.led, shown === null ? "" : shown.key);
+        if (led === "" && front.led !== null && shown !== null) void flash(front.led, shown.key).catch(report);
+      } else if (viewingFree) {
+        await sendFront(asWants(freeFrame(free, now, offset)), null);
       } else if (opened !== null) {
-        await sendFront(asWants(eventPage(opened, now, vendors(), offset, todayStart(now), config.sources.length > 1)), null);
+        await sendFront(asWants(eventPage(opened, now, config.sources, offset, todayStart(now), config.sources.length > 1, privateThrough)), null);
       } else {
         const f = timelineFrame(scroll, now, colon);
         picked = f.picked;
@@ -299,9 +339,15 @@ async function render(): Promise<void> {
       }
       let updated = 0;
       for (let i = 0; i < stored.sources.length; i += 1) updated = Math.max(updated, stored.sources[i].updated);
-      const back = config.sources.length === 0 || broken
-        ? (helpElements(addresses, broken ? "broken" : "none") as unknown as Element[])
-        : backFrame({ now, offset, agenda, showAllDay: config.allDay, notice: notice(now), updated, browsed: navigated ? picked : null, vendors: vendors() });
+      let back: Element[];
+      if (calendarPage !== null && !shown) {
+        back = savedCalendarsFrame(directory, calendarPage, new Date(now + offset * MIN).getUTCDate(), listReadable);
+      } else if (config.sources.length === 0 || broken) {
+        back = helpElements(addresses, broken ? "broken" : "none") as unknown as Element[];
+      } else {
+        back = backFrame({ now, offset, zone: localZone, agenda, showAllDay: config.allDay, notice: notice(now), updated,
+          browsed: navigated ? picked : null, vendors: config.sources, availability: free });
+      }
       drawnBack = await sendFrame(back, drawnBack, null);
     } while (drawAgain && !stopped);
   } catch (e) {
@@ -322,6 +368,7 @@ async function readTime(): Promise<void> {
     offset = m === null ? 0 : (m[1] === "-" ? -1 : 1) * (+m[2] * 60 + +m[3]);
     const z = await device.get<{ name: string }>("time/timezone");
     zoneName = z.name;
+    localZone = new ZoneResolver({}, "", offset, zoneName);
   } catch (e) {
     report(e);
   }
@@ -329,10 +376,11 @@ async function readTime(): Promise<void> {
 }
 
 async function readCalendar(i: number): Promise<void> {
+  const startedWith = config;
   const source = config.sources[i];
   const state = stored.sources[i];
   const now = Date.now();
-  const window = { from: now - DAY, to: now + HORIZON };
+  const window = { from: now - DAY, to: localZone.daysAfter(now, 7) };
   const demo = demoOf(source.url);
   if (demo !== null) {
     // The demo calendar: made-up events around now, no network.
@@ -340,6 +388,7 @@ async function readCalendar(i: number): Promise<void> {
     state.updated = now;
     state.error = "";
     state.knownUntil = 0;
+    state.coveredThrough = window.to;
     failures[i] = 0;
     nextRead[i] = now + config.refreshMinutes * MIN;
     save(stored, now);
@@ -347,14 +396,17 @@ async function readCalendar(i: number): Promise<void> {
     return;
   }
   const feed = await loadFeed(source.url, window);
+  // A settings edit may have removed this feed or moved another calendar into its index.
+  if (config !== startedWith || stopped) return;
   const result = feed.result;
   // Microsoft's events come in date order, so a cut-off body is still right up to its last whole event.
   const usable = result !== null && (feed.complete || (source.vendor === "microsoft" && result.lastStart !== null));
   if (usable && result !== null) {
-    let list = instancesOf(result, source.index, { from: window.from, to: window.to, barOffset: offset });
+    if (feed.complete || result.calendarName) state.calendarName = result.calendarName;
+    let list = instancesOf(result, source.index, { ...window, barOffset: offset, barZone: zoneName });
     let knownUntil = 0;
     if (!feed.complete && result.lastStart !== null) {
-      const boundary = new ZoneResolver(result.zones, result.calendarTz, offset).instant(result.lastStart);
+      const boundary = new ZoneResolver(result.zones, result.calendarTz, offset, zoneName).instant(result.lastStart);
       list = list.filter((x) => x.start <= boundary);
       if (boundary < window.to) knownUntil = boundary;
     }
@@ -362,6 +414,9 @@ async function readCalendar(i: number): Promise<void> {
     state.updated = Date.now();
     state.error = "";
     state.knownUntil = knownUntil;
+    // A recovered Outlook prefix can supply appointments, but a missing row or recurrence
+    // exception could still fill an earlier gap or identify a private copy of a meeting.
+    state.coveredThrough = feed.complete && !result.overflow && !result.unexpanded ? window.to : 0;
     failures[i] = 0;
     nextRead[i] = Date.now() + config.refreshMinutes * MIN;
     console.log(`${APP}: ${source.name}: ${feed.bytes} B in ${feed.ms} ms, ${result.seen} events, ${list.length} in the window${feed.complete ? "" : ", cut off"}`);
@@ -388,16 +443,18 @@ async function maybeRead(): Promise<void> {
   for (let i = 0; i < nextRead.length; i += 1) if (nextRead[i] <= now && (pick < 0 || nextRead[i] < nextRead[pick])) pick = i;
   if (pick < 0) return;
   // A calendar never read is worth a short pause even next to a warning; a refresh waits until the warnings are over.
-  const first = stored.sources[pick].updated === 0 && stored.sources[pick].error === "";
+  const state = stored.sources[pick];
+  const first = (state.updated === 0 || state.coveredThrough === undefined) && state.error === "";
   const settings = alertSettings();
   if (!first && currentAlert(agenda, now, settings, stored.dismissed) !== null) return;
   if (nextAlertAt(agenda, now, settings) - now < (first ? QUIET_FIRST_READ : QUIET_BEFORE_ALERT)) return;
   reading = true;
+  const startedWith = config;
   try {
     await readCalendar(pick);
   } catch (e) {
     report(e);
-    nextRead[pick] = Date.now() + RETRY_MIN[0] * MIN;
+    if (config === startedWith) nextRead[pick] = Date.now() + RETRY_MIN[0] * MIN;
   } finally {
     reading = false;
   }
@@ -418,7 +475,12 @@ function onInput(event: BusyInputEvent, quit: () => void): void {
   lastInput = now;
   const alert = currentAlert(agenda, now, alertSettings(), stored.dismissed);
   if (event.key === "encoder") {
-    if (opened !== null) return;
+    if (calendarPage !== null) {
+      if (!alert) calendarPage = Math.min(lastCalendarPage(directory.length), Math.max(0, calendarPage + event.delta));
+      void render();
+      return;
+    }
+    if (opened !== null || viewingFree) return;
     // Slow turns move a pixel or two; quick ones speed up.
     const dt = now - lastTurn;
     lastTurn = now;
@@ -430,15 +492,23 @@ function onInput(event: BusyInputEvent, quit: () => void): void {
     return;
   }
   if (event.action === "long" && event.key === "ok") {
-    for (let i = 0; i < nextRead.length; i += 1) nextRead[i] = now;
-    lastInput = 0;
-    showToast("Checking calendars");
+    refreshSettings(true);
+    return;
+  }
+  if (event.action === "long" && event.key === "start" && config.sources.length) {
+    calendarPage = null;
+    viewingFree = !viewingFree;
+    opened = null;
+    navigated = false;
+    void render();
     return;
   }
   if (event.action !== "short") return;
   if (event.key === "back") {
     // An event's page closes; a timeline moved off now comes back to it; only then does the app leave.
-    if (opened !== null) opened = null;
+    if (calendarPage !== null) calendarPage = null;
+    else if (viewingFree) viewingFree = false;
+    else if (opened !== null) opened = null;
     else if (navigated) navigated = false;
     else return quit();
     void render();
@@ -446,9 +516,12 @@ function onInput(event: BusyInputEvent, quit: () => void): void {
     // Start dismisses too: the big button is the easiest to hit when the bar has just pulled you out of focus.
     // It never starts BUSY: the firmware closes every app when a BUSY session starts.
     if (alert !== null && !navigated && opened === null) {
-      stored.dismissed.push(alert.key);
+      stored.dismissed.push(...receiptKeys(alert.kind, alert.instance));
       save(stored, now);
-    } else if (opened === null && picked !== null) opened = picked;
+    } else if (event.key === "start" && !navigated && opened === null && !viewingFree) {
+      calendarPage = calendarPage === null ? 0 : null;
+      if (calendarPage !== null) void publishDirectory().catch(report);
+    } else if (calendarPage === null && !viewingFree && opened === null && picked !== null) opened = picked;
     void render();
   }
 }
@@ -460,7 +533,7 @@ function onInput(event: BusyInputEvent, quit: () => void): void {
 const HELP_REFRESH = 30 * 1000;
 let addresses: WebAddress[] = [];
 let helpCheckedAt = 0;
-let helpChecking = false;
+let settingsUpdate = Promise.resolve();
 
 /** Where the bar's web page opens: Wi-Fi when its API is open there without a password; USB when the port has power. */
 async function webAddresses(): Promise<WebAddress[]> {
@@ -482,43 +555,104 @@ function isBroken(): boolean {
   return true;
 }
 
-const linksOf = (c: Config) => c.sources.map((x) => x.url).join("\n");
-
-async function checkHelp(): Promise<void> {
-  if (helpChecking) return;
-  helpChecking = true;
-  try {
-    helpCheckedAt = Date.now();
+function refreshSettings(submit: boolean): void {
+  helpCheckedAt = Date.now();
+  // Serialize an explicit submission with a background help check.
+  settingsUpdate = settingsUpdate.then(async () => {
+    if (stopped) return;
     const values = await loadValues();
-    const next = configFrom(values);
-    if (next.sources.length > 0 && linksOf(next) !== linksOf(config)) {
-      applyConfig(values);
-      console.log(`${APP}: the links changed`);
-    } else addresses = await webAddresses();
-    void render();
-  } finally {
-    helpChecking = false;
-  }
+    if (stopped) return;
+    const message = values === null ? "Settings unavailable" : await applySettings(values, submit);
+    if (submit) {
+      void publishDirectory().catch(report);
+      const now = Date.now();
+      nextRead.fill(now);
+      lastInput = 0;
+      showToast(message || `Checking ${config.sources.length} calendar${config.sources.length === 1 ? "" : "s"}`, 4000);
+    } else {
+      if (config.sources.length === 0 || isBroken()) addresses = await webAddresses();
+      if (!stopped) void render();
+    }
+  }).catch(report);
 }
 
-function applyConfig(values: Awaited<ReturnType<typeof loadValues>>): void {
-  config = configFrom(values);
+let checkedLegacyFile = false;
+
+let nextWebCheck = 0;
+let checkingWeb = false;
+function checkWebEdits(now: number): void {
+  if (checkingWeb || now < nextWebCheck || stopped) return;
+  checkingWeb = true;
+  nextWebCheck = now + 5000;
+  settingsUpdate = settingsUpdate.then(() => processWebEdits(async edit => {
+    if (stopped) return false;
+    const values = await loadValues();
+    if (!values || stopped) return false;
+    await applySettings(values, false, edit);
+    if (!listReadable) return false;
+    await publishDirectory();
+    void render();
+    return true;
+  })).catch(report).finally(() => { checkingWeb = false; });
+}
+
+async function applySettings(values: Awaited<ReturnType<typeof loadValues>>, submit: boolean, edit?: WebEdit): Promise<string> {
+  let legacy = null;
+  let importMessage = "";
+  if (values && !checkedLegacyFile) {
+    try {
+      legacy = await readLegacyFile();
+      checkedLegacyFile = legacy === null;
+    } catch (error) {
+      report(error);
+      importMessage = "Could not check old calendars";
+    }
+  }
+  const list = readCalendarList(values, localStorage, submit, legacy, edit);
+  listReadable = list.ok;
+  if (list.ok) webState = list.web;
+  if (legacy && list.ok) {
+    try {
+      await removeLegacyFile();
+      checkedLegacyFile = true;
+    } catch (error) { report(error); } // The saved import receipt makes a retry safe.
+  }
+  const editor = values?.manage_calendars as {action?: string} | undefined;
+  if (submit && editor?.action === "list") {
+    calendarPage = 0;
+    navigated = false;
+    opened = null;
+    viewingFree = false;
+  }
+  const message = list.message || importMessage;
+  const next = configFrom(values, list.calendars);
+  if (config && (!list.ok || JSON.stringify(config) === JSON.stringify(next))) return message;
+  const removedFeed = config && next.sources.length < config.sources.length;
+  config = next;
+  opened = null;
+  picked = null;
+  navigated = false;
+  viewingFree = false;
   stored = load(config.sources.map((s) => s.url), config.sources.map((s) => s.index));
-  rebuild();
   const now = Date.now();
+  if (removedFeed) save(stored, now);
+  rebuild();
   // The first reads go one after another, right away; a calendar read recently by the last launch waits its turn.
-  nextRead = stored.sources.map((s, i) => (s.updated > now - config.refreshMinutes * MIN ? s.updated + config.refreshMinutes * MIN : now + i));
+  nextRead = stored.sources.map((s, i) => (s.coveredThrough !== undefined && s.updated > now - config.refreshMinutes * MIN ? s.updated + config.refreshMinutes * MIN : now + i));
   failures = stored.sources.map(() => 0);
+  return message;
 }
 
 async function main(): Promise<void> {
   const values = await loadValues();
   await readTime();
-  applyConfig(values);
+  const message = await applySettings(values, true);
+  checkWebEdits(Date.now());
   addresses = await webAddresses();
   helpCheckedAt = Date.now();
   console.log(`${APP}: ${config.sources.length} calendars, bar offset ${offset} min (${zoneName})`);
-  void render();
+  if (message) showToast(message, 4000);
+  else void render();
 
   // The red time's colon blinks: only that image goes, unless something else is being drawn.
   const blink = setInterval(() => {
@@ -533,10 +667,11 @@ async function main(): Promise<void> {
 
   const timer = setInterval(() => {
     const t = Date.now();
+    checkWebEdits(t);
     if (t - timeCheckedAt > TIME_CHECK) readTime().catch(report);
     void render();
     maybeRead().catch(report);
-    if ((config.sources.length === 0 || isBroken()) && t - helpCheckedAt > HELP_REFRESH) checkHelp().catch(report);
+    if ((config.sources.length === 0 || isBroken()) && t - helpCheckedAt > HELP_REFRESH) refreshSettings(false);
   }, TICK_MS);
 
   const unbind = listen("input", (event) => {

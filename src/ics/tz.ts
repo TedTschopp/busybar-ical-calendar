@@ -125,7 +125,12 @@ function made(std: number, rules: Rules): Observance[] {
 const KNOWN: Record<string, [number, Rules]> = {};
 function known(std: number, rules: Rules, names: string): void {
   const list = names.split("|");
-  for (let i = 0; i < list.length; i += 1) KNOWN[list[i].toLowerCase()] = [std, rules];
+  for (const name of list) {
+    const key = name.toLowerCase();
+    KNOWN[key] = [std, rules];
+    // The firmware also returns city labels such as "Los Angeles".
+    if (key.includes("/")) KNOWN[key.slice(key.lastIndexOf("/") + 1).replace(/_/g, " ")] = [std, rules];
+  }
 }
 known(0, "none", "UTC|Etc/UTC|GMT|Etc/GMT|Z|Coordinated Universal Time|Greenwich Standard Time|Atlantic/Reykjavik|Africa/Abidjan");
 known(0, "eu", "Europe/London|Europe/Dublin|Europe/Lisbon|GMT Standard Time");
@@ -179,11 +184,13 @@ export class ZoneResolver {
   private readonly calendarTz: string;
   /** The bar's offset now, in minutes: for floating times and zones found nowhere. */
   private readonly barOffset: number;
+  private readonly barZone: string;
 
-  constructor(zones: Zones, calendarTz: string, barOffset: number) {
+  constructor(zones: Zones, calendarTz: string, barOffset: number, barZone = "") {
     this.zones = zones;
     this.calendarTz = calendarTz;
     this.barOffset = barOffset;
+    this.barZone = barZone;
   }
 
   private zone(name: string): Observance[] | null {
@@ -196,7 +203,7 @@ export class ZoneResolver {
   /** The instant of a wall time in zone `tz` ("Z", "" floating, or a TZID). */
   wallToUtc(wall: number, tz: string): number {
     if (tz === "Z") return wall;
-    const z = tz === "" ? (this.calendarTz !== "" ? this.zone(this.calendarTz) : null) : this.zone(tz);
+    const z = this.zone(tz || this.calendarTz) || this.zone(this.barZone);
     if (z === null) return wall - this.barOffset * MIN;
     // The offset depends on the instant, which depends on the offset: two rounds settle it except
     // inside the hour a clock skips or repeats, where either answer is as good.
@@ -205,9 +212,24 @@ export class ZoneResolver {
     return wall - offset * MIN;
   }
 
+  localOffset(utc: number): number {
+    const zone = this.zone(this.barZone);
+    return zone === null ? this.barOffset : offsetAt(zone, utc);
+  }
+
+  localInstant(wall: number): number {
+    // DATE values belong to the bar's local day even when the feed specifies a different zone.
+    if (!this.barZone) return wall - this.barOffset * MIN;
+    return this.wallToUtc(wall, this.barZone);
+  }
+
+  daysAfter(instant: number, days: number): number {
+    return this.localInstant(instant + this.localOffset(instant) * MIN + days * DAY);
+  }
+
   /** The instant a written date or date-time stands for. A whole day starts at the bar's midnight. */
   instant(d: DateValue): number {
-    if (d.allDay) return d.wall - this.barOffset * MIN;
+    if (d.allDay) return this.localInstant(d.wall);
     return this.wallToUtc(d.wall, d.tz);
   }
 }

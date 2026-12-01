@@ -1,9 +1,8 @@
 /**
  * What the app keeps between launches, in localStorage: each calendar's
  * instances for the coming days and how its last read went, and the warnings
- * already dismissed. The calendar links themselves are not copied: they live in
- * the bar's settings only. A calendar is recognised by a hash of its link, so a
- * changed link starts empty.
+ * already dismissed. This event cache identifies a calendar by a hash of its link.
+ * The editor keeps its calendar list separately, so changing the list keeps cached events with their feed.
  */
 
 import type { Instance } from "./agenda.ts";
@@ -16,18 +15,22 @@ const KEEP_DISMISSED = 2 * 86400000;
 export interface SourceState {
   /** Hash of the link. */
   key: string;
+  calendarName?: string;
   /** When the last read that gave events finished; 0: never. */
   updated: number;
   /** Why the last read failed, or "". */
   error: string;
   /** For a cut-off body: instances are known only up to here; 0: all known. */
   knownUntil: number;
+  /** Last verified end of the expansion window. Parsing overflow leaves availability unknown. */
+  coveredThrough?: number;
   instances: Instance[];
 }
 
 export interface Stored {
   sources: SourceState[];
   dismissed: string[];
+  chimed: string[];
 }
 
 type Packed = [number, number, number, number, string, string, string];
@@ -46,7 +49,7 @@ export function keyOf(url: string): string {
 
 /** The stored state for these links (by index), empty for the ones not seen before. */
 export function load(urls: readonly string[], indexes: readonly number[]): Stored {
-  let raw: { s?: { k: string; u: number; e: string; n: number; i: Packed[] }[]; d?: string[] } = {};
+  let raw: { s?: { k: string; t?: string; u: number; e: string; n: number; c?: number; i: Packed[] }[]; d?: string[]; a?: string[] } = {};
   try {
     const text = localStorage.getItem(KEY);
     if (text !== null) raw = JSON.parse(text);
@@ -58,22 +61,23 @@ export function load(urls: readonly string[], indexes: readonly number[]): Store
     const key = keyOf(url);
     for (let k = 0; k < saved.length; k += 1) {
       const s = saved[k];
-      if (s.k === key) return { key, updated: s.u, error: s.e, knownUntil: s.n, instances: s.i.map((p) => unpack(p, indexes[i])) };
+      if (s.k === key) return { key, calendarName: s.t, updated: s.u, error: s.e, knownUntil: s.n, coveredThrough: s.c, instances: s.i.map((p) => unpack(p, indexes[i])) };
     }
     return { key, updated: 0, error: "", knownUntil: 0, instances: [] };
   });
-  return { sources, dismissed: raw.d || [] };
+  return { sources, dismissed: raw.d || [], chimed: raw.a || [] };
 }
 
 export function save(stored: Stored, now: number): void {
-  const dismissed = stored.dismissed.filter((k) => {
+  const recent = (k: string) => {
     const start = +k.slice(k.lastIndexOf("|") + 1);
     return start > now - KEEP_DISMISSED;
-  });
-  stored.dismissed = dismissed;
+  };
+  stored.dismissed = stored.dismissed.filter(recent);
+  stored.chimed = stored.chimed.filter(recent);
   const raw = {
-    s: stored.sources.map((s) => ({ k: s.key, u: s.updated, e: s.error, n: s.knownUntil, i: s.instances.map(pack) })),
-    d: dismissed,
+    s: stored.sources.map((s) => ({ k: s.key, t: s.calendarName, u: s.updated, e: s.error, n: s.knownUntil, c: s.coveredThrough, i: s.instances.map(pack) })),
+    d: stored.dismissed, a: stored.chimed,
   };
   try {
     localStorage.setItem(KEY, JSON.stringify(raw));

@@ -72,6 +72,23 @@ test("timeline: all-day events open their day in a band; one calendar draws no m
   assert.ok(!list.some((id) => id.endsWith("m")), "no mark with one calendar");
 });
 
+test("eight simultaneous calendars can each be picked without covering the current-time line", () => {
+  const events = Array.from({ length: 8 }, (_, i) => ev(at(13), 60, `Feed ${i + 1}`, i));
+  build(events);
+  const start = homeScroll(at(13)) + PICK_Y;
+  const picked = new Set<number>();
+  for (let row = 2; row < HOUR_PX; row++) {
+    const frame = timelineFrame(clampScroll(start + row - PICK_Y), at(13, 15), true);
+    assert.ok(frame.picked);
+    picked.add(frame.picked.source);
+    const cards = frame.want.filter((w) => /^p\d+$/.test(w.id)).map((w) => w.make());
+    assert.ok(cards.length > 0 && cards.length <= 3);
+    assert.ok(cards.some((c) => c.id === `p${frame.picked!.source}`));
+    assert.ok(cards.every((c) => Number(c.width) > 0 && Number(c.z_index) < 28));
+  }
+  assert.equal(picked.size, 8);
+});
+
 test("timeline: text widths follow the firmware's small font", () => {
   assert.equal(textWidth("I"), 1);
   assert.equal(textWidth("AA"), 9);

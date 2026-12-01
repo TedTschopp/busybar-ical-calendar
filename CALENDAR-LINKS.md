@@ -1,100 +1,61 @@
-# Connect your calendar to iCal Calendar
+# Connect a calendar to your BUSY Bar
 
-iCal Calendar reads a calendar from its iCal (.ics) link: a private address your calendar service gives you. No sign-in, no password: the link is the key.
+iCal Calendar subscribes to the **iCal** or **ICS** address supplied by your calendar service. Anyone with that address can read the details you publish, so paste it directly into the bar’s settings. Choose full details at the provider if you want meeting names on the bar.
 
-Get the link from your service below, then open the BUSY Bar's web interface, go to **Apps, iCal Calendar**, and paste it into **Calendar 1**. A second and third calendar go into **Calendar 2** and **Calendar 3**. Close the app and start it again: it reads its settings when it starts.
+## Add your first calendar
 
-- [Outlook, work or school (Microsoft 365)](#outlook-work-or-school-microsoft-365)
-- [Outlook.com](#outlookcom)
-- [Google Calendar](#google-calendar)
-- [iCloud (Apple Calendar)](#icloud-apple-calendar)
-- [Proton Calendar](#proton-calendar)
-- [Fastmail](#fastmail)
-- [Nextcloud](#nextcloud)
-- [Other services](#other-services)
-- [If it does not work](#if-it-does-not-work)
+1. Install the app and its web manager with the USB installer. [Installation instructions](README.md#install-over-usb)
+2. Open the bar’s web page. Choose **Apps → iCal Calendar → Saved calendars → Add calendar**. [Open the bar over USB](http://10.0.4.20/)
+3. Paste your subscription address in **iCal link**. The field masks what you type. To try the app with fictional events, enter `demo`.
+4. Optionally choose a name, emoji, front-display privacy and reminder settings. Choose **Save calendar**. If the app is closed, choose **Start iCal Calendar** in the browser.
+5. Wait for **Calendar added**. The calendar appears in the list and you can add the next one the same way. If the link is already saved, the manager identifies the duplicate and preserves its settings.
 
-## Before you start
+<img src="screenshots/add-calendar.png" width="640" alt="Add calendar form in the BUSY Bar browser with the iCal link field, optional calendar settings and Save calendar button">
 
-- **The link is a password.** Anyone who has it can read the whole calendar. Do not post it or send it in a chat. If it leaks, reset it: every service below lets you, and the old link stops working.
-- **Choose full details** where the service asks. With "busy only" or "free/busy" the bar gets the times but no meeting names.
-- **Changes arrive with a delay.** The app checks every 10 minutes (Settings, Check calendars every), and each service refreshes its link on its own schedule: from minutes to several hours.
+Click any saved name to edit its preferences or remove its subscription from the bar. You only need the link when adding a feed. On the bar itself, press **Start** from the live timeline to see every saved calendar on the rear display. Turn the wheel to see another page. [See the saved list and editor](README.md#manage-your-calendars)
 
-## Outlook, work or school (Microsoft 365)
+## Find your subscription link
 
-1. Open Outlook on the web: outlook.office.com.
-2. Settings (the gear), **Calendar**, **Shared calendars**.
-3. Under **Publish a calendar**, pick the calendar and **Can view all details**, then **Publish**.
-4. Copy the **ICS** link (not HTML).
+### Outlook and Microsoft 365
 
-No **Publish a calendar** section, or only "Can view when I'm busy": your organization's administrator has limited publishing. Ask them, or use a personal calendar.
+In Outlook on the web, open **Settings → Calendar → Shared calendars**. Under **Calendar publishing** or **Publish a calendar**, select your calendar, grant the desired level of detail and save or publish. Copy the **ICS** link. The HTML link opens the calendar in a browser. [Microsoft’s calendar publishing guide](https://support.microsoft.com/en-us/outlook/share-your-calendar-in-outlook-on-the-web)
 
-Outlook publishes three months back and three months ahead by default.
+Outlook.com uses the same publishing options. On work or school accounts, your organization can restrict publishing or the details a link includes. [Microsoft’s Outlook sharing guide](https://support.microsoft.com/en-us/outlook/sharing/share-an-outlook-calendar-as-view-only-with-others)
 
-On firmware 1.4.1 the bar loses the last few kilobytes of a Microsoft 365 answer, so a long calendar may arrive without its furthest meetings. The app keeps everything up to the last meeting that arrived whole and shows "known until" with that date on the back display.
+### Google Calendar
 
-## Outlook.com
+Open Google Calendar on a computer. In **Settings**, select the calendar under **Settings for my calendars**. Open **Integrate calendar** and copy the **Secret address in iCal format**. A work or school administrator can disable this option. [Google’s calendar sync guide](https://support.google.com/calendar/answer/37648?hl=en)
 
-The same steps at outlook.live.com: Settings, **Calendar**, **Shared calendars**, **Publish a calendar**, **Can view all details**, **Publish**, copy the **ICS** link.
+### iCloud and Apple Calendar
 
-## Google Calendar
+On iPhone, open **Calendar → Calendars** and tap the information button beside your iCloud calendar. Turn on **Public Calendar**, tap **Share Link** and copy the address. Paste the complete `webcal://` link into the bar. Anyone who has the public link can read the published events. [Apple’s iPhone calendar sharing guide](https://support.apple.com/en-ie/guide/iphone/iph7613c4fb/27/ios/27)
 
-1. Open calendar.google.com on a computer (the phone app has no such setting).
-2. Settings (the gear), then your calendar under **Settings for my calendars** on the left.
-3. **Integrate calendar**, then copy **Secret address in iCal format**.
+On iCloud.com, open Calendar, select the sharing control beside the calendar, enable **Public Calendar** and copy the link. [Apple’s iCloud sharing guide](https://support.apple.com/guide/icloud/mm6b1a9479/icloud)
 
-Not the "Public address": that one works only for a calendar made public to everyone.
+### Proton Calendar
 
-No secret address in a work or school account: your Google Workspace administrator has hidden it. To reset the link: **Reset** next to the secret address.
+On a paid Proton plan, open Calendar on the web. Go to **Settings → All settings → Calendars** and select your calendar. Under **Share with anyone**, create a link, choose **Full view** to include titles and copy it. Proton says updates to a shared link can take up to eight hours. [Proton’s sharing guide](https://proton.me/support/share-calendar-via-link)
 
-## iCloud (Apple Calendar)
+### Fastmail
 
-On iPhone or iPad:
+Go to **Settings → Calendars**, edit your calendar and enable **Full event details** under **Publish**. Copy the URL and choose **Save** to activate it. [Fastmail’s calendar publishing guide](https://www.fastmail.help/hc/en-us/articles/360060590793-Calendar-sharing-via-public-URL)
 
-1. Calendar, **Calendars** at the bottom.
-2. The **(i)** next to the calendar.
-3. Turn on **Public Calendar**, then **Share Link**, **Copy**.
+### Nextcloud
 
-Or on icloud.com/calendar: the share button next to the calendar, **Public Calendar**, **Copy Link**.
+Open the share menu beside the calendar and create a **Share link**. Open the public page and copy its **subscription link**. The server must be reachable from the bar’s Wi-Fi network. [Nextcloud’s calendar publishing guide](https://docs.nextcloud.com/server/latest/user_manual/en/groupware/calendar.html#publishing-a-calendar)
 
-The link starts with `webcal://`: paste it as it is. iCloud shares full details only; anyone with the link sees meeting names.
+### Other services
 
-## Proton Calendar
+Look for **Subscribe**, **Publish calendar**, **iCal** or **ICS**. Use an address that returns a calendar feed. If you use a scheduling service connected to Outlook or Google, get the link from the calendar where its events appear.
 
-Paid plans only.
+## If something doesn’t appear
 
-1. calendar.proton.me, Settings, **Calendars**.
-2. Open the calendar, **Share with anyone**.
-3. **Create link** with **Full view**, copy it.
-
-Proton says changes can take up to 8 hours to reach the link.
-
-## Fastmail
-
-1. Settings, **Calendars**.
-2. **Edit** next to the calendar.
-3. **Publish** with **Full event details**, copy the **iCal** link.
-
-## Nextcloud
-
-1. Calendar app, the **...** menu next to the calendar.
-2. **Share link**, then **Copy subscription link**.
-
-The link must end with `?export`. Your Nextcloud must be reachable from the internet with a valid certificate: the bar cannot reach a server inside your home network or one with a self-signed certificate.
-
-## Other services
-
-- **Zoho, Yahoo, Teamup and others:** look for a link called iCal, ICS, "subscribe" or "publish". An organization's administrator may turn it off.
-- **Notion Calendar and Calendly** have no link of their own: use the link of the Google or Outlook calendar they are connected to.
-- **Exchange in your company's own network:** publishing is off by default, and the bar usually cannot reach the server.
-
-## If it does not work
-
-The back display names the calendar and what went wrong:
-
-- **link no longer works:** the link was reset or the calendar unpublished. Get a new one.
-- **not a calendar link:** the address gives a web page, not a calendar. Copy the iCal or ICS link, not the HTML one.
-- **HTTP** and a number: the service refused the link. Check that you copied all of it.
-- **Set the bar's time zone in its settings:** meeting times show in UTC until you do.
-
-To try the app without a link, type `demo` into **Calendar 1**: a made-up week around the current time, no network needed.
+| What you see | What to do |
+| --- | --- |
+| The browser only shows **Manage calendars** | Run the USB installer and reload the bar’s web page. A standalone `.tgz` upload on a fresh bar supplies the standard settings form. [Install over USB](README.md#install-over-usb) |
+| **Start iCal Calendar** or a pending change | Choose **Start iCal Calendar**. The running app reads the request and confirms the change. |
+| **Link no longer works** | Check that the calendar is still published. If its link changed, remove the old subscription and add the new address. |
+| **Not a calendar link** | Copy the provider’s subscription address. A browser preview or sign-in page returns HTML. |
+| **HTTP** with a number | The service returned an error. Check that the whole address was copied and the feed is reachable from the bar. |
+| Incorrect meeting times | Set the BUSY Bar’s time zone in its settings. |
+| A new event hasn’t appeared | Hold **OK** to refresh or wait for the next automatic check. The default is 10 minutes. Your provider can take longer to update its published feed. |

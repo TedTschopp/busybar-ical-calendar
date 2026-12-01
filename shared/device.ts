@@ -47,6 +47,18 @@ export const device = {
     return (await (await call("GET", path)).json()) as T;
   },
 
+  async writeTextFile(path: string, text: string): Promise<void> {
+    const response = await fetch(BASE + "storage/write?path=" + encodeURIComponent(path), {
+      method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: text,
+    });
+    await response.text();
+    if (!response.ok) throw new Error(`Could not write app data (HTTP ${response.status})`);
+  },
+
+  async removeFile(path: string): Promise<void> {
+    await (await call("DELETE", "storage/remove?path=" + encodeURIComponent(path))).text();
+  },
+
   async put(path: string, body: unknown): Promise<void> {
     await (await call("PUT", path, body)).text();
   },

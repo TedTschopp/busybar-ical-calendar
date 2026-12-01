@@ -21,6 +21,8 @@ export interface Instance {
   source: number;
   uid: string;
   free: boolean;
+  /** Original feed entries when several calendars describe this occurrence. */
+  copies?: Instance[];
 }
 
 export interface Window {
@@ -28,6 +30,7 @@ export interface Window {
   to: number;
   /** The bar's offset from UTC now, in minutes. */
   barOffset: number;
+  barZone?: string;
 }
 
 /** Length of an event, from DTEND or DURATION, in ms of wall time. */
@@ -43,20 +46,24 @@ function make(e: IcsEvent, start: number, end: number, source: number): Instance
 
 /** Instances of one calendar that overlap the window, in no particular order. */
 export function instancesOf(parsed: ParseResult, source: number, w: Window): Instance[] {
-  const zones = new ZoneResolver(parsed.zones, parsed.calendarTz, w.barOffset);
+  const zones = new ZoneResolver(parsed.zones, parsed.calendarTz, w.barOffset, w.barZone);
   const out: Instance[] = [];
   const at = (d: DateValue) => zones.instant(d);
+  const endOf = (e: IcsEvent, start: number) => e.end !== null ? at(e.end) :
+    e.start.allDay ? zones.localInstant(e.start.wall + lengthOf(e)) : start + lengthOf(e);
 
   // Moved or cancelled instances of series, by series and by the instant they replace.
   const overrides: Record<string, IcsEvent[]> = {};
   const masters: IcsEvent[] = [];
+  const cancelled = parsed.events.filter((e) => e.cancelled && e.recurrenceId === null && e.uid).map((e) => e.uid);
   for (let i = 0; i < parsed.events.length; i += 1) {
     const e = parsed.events[i];
+    if (cancelled.includes(e.uid)) continue;
     if (e.recurrenceId !== null) (overrides[e.uid] || (overrides[e.uid] = [])).push(e);
-    else if (e.rrule !== null) masters.push(e);
+    else if (e.rrule !== null && !e.cancelled) masters.push(e);
     else if (!e.cancelled) {
       const start = at(e.start);
-      const end = e.start.allDay ? start + lengthOf(e) : e.end !== null ? at(e.end) : start + lengthOf(e);
+      const end = endOf(e, start);
       out.push(make(e, start, Math.max(start, end), source));
     }
   }
@@ -65,11 +72,13 @@ export function instancesOf(parsed: ParseResult, source: number, w: Window): Ins
   for (let i = 0; i < masters.length; i += 1) {
     const m = masters[i];
     const rule = parseRule(m.rrule as string);
+    const incomplete = () => { if (!m.free) parsed.unexpanded = true; };
+    if (rule === null) incomplete();
     const length = lengthOf(m);
     const toInstant = (wall: number) => at({ wall, tz: m.start.tz, allDay: m.start.allDay });
     const walls = rule === null
       ? [m.start.wall]
-      : expand(rule, m.start.wall, w.from - MARGIN - length, w.to + MARGIN, toInstant);
+      : expand(rule, m.start.wall, w.from - MARGIN - length, w.to + MARGIN, toInstant, incomplete);
     const excluded: number[] = [];
     if (m.exdates !== null) for (let k = 0; k < m.exdates.length; k += 1) excluded.push(at(m.exdates[k]));
     const moved = overrides[m.uid] || [];
@@ -84,11 +93,11 @@ export function instancesOf(parsed: ParseResult, source: number, w: Window): Ins
         used.push(replacement);
         if (replacement.cancelled) continue;
         const s = at(replacement.start);
-        const e = replacement.end !== null ? at(replacement.end) : s + lengthOf(replacement);
+        const e = endOf(replacement, s);
         out.push(make(replacement, s, Math.max(s, e), source));
         continue;
       }
-      const end = m.start.allDay ? start + length : toInstant(walls[k] + length);
+      const end = toInstant(walls[k] + length);
       out.push(make(m, start, end, source));
     }
   }
@@ -100,7 +109,7 @@ export function instancesOf(parsed: ParseResult, source: number, w: Window): Ins
       const o = list[j];
       if (used.indexOf(o) >= 0 || o.cancelled) continue;
       const s = at(o.start);
-      const e = o.end !== null ? at(o.end) : s + lengthOf(o);
+      const e = endOf(o, s);
       out.push(make(o, s, Math.max(s, e), source));
     }
   }
@@ -119,12 +128,19 @@ export function mergeAgenda(lists: readonly Instance[][]): Instance[] {
   const out: Instance[] = [];
   for (let i = 0; i < all.length; i += 1) {
     const x = all[i];
-    let duplicate = false;
+    let merged = x;
     for (let k = out.length - 1; k >= 0 && out[k].start === x.start; k -= 1) {
       const y = out[k];
-      if ((x.uid !== "" && x.uid === y.uid) || (x.end === y.end && x.title === y.title)) duplicate = true;
+      const matches = (copy: Instance) => (x.uid !== "" && x.uid === copy.uid) || (x.end === copy.end && x.title === copy.title);
+      if (!(y.copies ? y.copies.some(matches) : matches(y))) continue;
+      const copies = (y.copies || [y]).concat(merged.copies || [merged]);
+      // An opaque copy reserves its actual duration even if another calendar marks its copy free.
+      const busy = copies.filter((copy) => !copy.free);
+      const primary = busy[0] || copies[0];
+      merged = { ...primary, end: (busy.length ? busy : copies).reduce((end, copy) => Math.max(end, copy.end), primary.end), copies };
+      out.splice(k, 1);
     }
-    if (!duplicate) out.push(x);
+    out.push(merged);
   }
   return out;
 }

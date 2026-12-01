@@ -15,9 +15,11 @@ import type { DisplayDrawParams } from "@busy-app/busy-lib";
 
 import type { Instance } from "./agenda.ts";
 import type { Alert } from "./alerts.ts";
+import type { Availability } from "./availability.ts";
+import type { ZoneResolver } from "./ics/tz.ts";
 import { smallText } from "./glyphs.ts";
-import { logoXpm } from "./logos.ts";
-import type { Vendor } from "./sources.ts";
+import { calendarView, logoXpm, type CalendarStyle } from "./logos.ts";
+import type { CalendarLabel } from "./calendar-directory.ts";
 
 export type Element = DisplayDrawParams["elements"][number];
 
@@ -64,17 +66,16 @@ function dayIndex(t: number, offset: number): number {
 }
 
 /** "Today", "Tomorrow", "Thu", or "Nov 26" further on. */
-export function dayLabel(t: number, now: number, offset: number): string {
-  const diff = dayIndex(t, offset) - dayIndex(now, offset);
+export function dayLabel(t: number, now: number, offset: number, eventOffset = offset): string {
+  const diff = dayIndex(t, eventOffset) - dayIndex(now, offset);
   if (diff === 0) return "Today";
   if (diff === 1) return "Tomorrow";
-  const d = local(t, offset);
+  const d = local(t, eventOffset);
   if (diff > 1 && diff < 7) return DAYS[d.getUTCDay()];
   return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
 }
 
-function longDate(t: number, offset: number): string {
-  const d = local(t, offset);
+function longDate(d: Date): string {
   return `${DAYS[d.getUTCDay()]}, ${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
 }
 
@@ -202,11 +203,12 @@ export function timelineXpm(agenda: readonly Instance[], now: number, offset: nu
 export interface FrontState {
   now: number;
   offset: number;
+  zone?: ZoneResolver;
   configured: boolean;
   loaded: boolean;
   /** Every calendar failed its first read: the links themselves are wrong. */
   broken?: boolean;
-  alert: Alert | null;
+  alert: Pick<Alert, "instance" | "kind" | "key"> | null;
   /** The meeting under way, if any. */
   current: Instance | null;
   next: Instance | null;
@@ -216,7 +218,8 @@ export interface FrontState {
   toast: string;
   agenda: readonly Instance[];
   /** The service of each calendar, by its place in the settings. */
-  vendors: readonly Vendor[];
+  vendors: readonly CalendarStyle[];
+  privateThrough?: number;
 }
 
 /** The calm colour of free time: available, the way a status light says it. */
@@ -237,25 +240,32 @@ export function frontFrame(s: FrontState): { elements: Element[]; led: string | 
     // As Host Load and Net Traffic do: a short signal here, what to do on the back.
     return { elements: [text("l1", "ADD A CALENDAR", FRONT_W / 2, 0, WHITE, { align: "top_mid" }), text("l2", "SEE BACK SCREEN", FRONT_W / 2, 7, GREY, { align: "top_mid" })], led: null };
   }
-  const logo = (x: Instance) => picture("logo", logoXpm(s.vendors[x.source] || "other"), 0, 4, "front");
+  const clock = (t: number) => hm(t, s.zone?.localOffset(t) ?? s.offset);
+  function card(x: Instance) {
+    const view = calendarView(x, s.vendors, "front", s.privateThrough);
+    const label = view.icon === "lock" && !x.allDay && x.start <= s.now && x.end > s.now
+      ? `${view.title} until ${clock(x.end)}` : view.title;
+    return [picture("logo", logoXpm(view.vendor, local(s.now, s.offset).getUTCDate(), view.icon), 0, 4, "front"), title(label, WHITE)];
+  }
   if (s.alert !== null) {
     const x = s.alert.instance;
     if (s.alert.kind === "soon") {
       return {
-        elements: [rect("bg", 0, 0, FRONT_W, 16, SOON_BG), logo(x), title(x.title, WHITE), ...until("in", x.start, s.now, SOON_AMBER), text("l3", hm(x.start, s.offset), 71, 7, SOON_AMBER, { align: "top_right" })],
+        elements: [rect("bg", 0, 0, FRONT_W, 16, SOON_BG), ...card(x), ...until("in", x.start, s.now, SOON_AMBER), text("l3", clock(x.start), 71, 7, SOON_AMBER, { align: "top_right" })],
         led: SOON_AMBER,
       };
     }
     return {
-      elements: [rect("bg", 0, 0, FRONT_W, 16, NOW_BG), logo(x), title(x.title, WHITE), text("l2", "Now", TEXT_X, 7, BUSY_RED), text("l3", `${span(x.end - s.now)} left`, 71, 7, BUSY_RED, { align: "top_right" })],
+      elements: [rect("bg", 0, 0, FRONT_W, 16, NOW_BG), ...card(x), text("l2", "Now", TEXT_X, 7, BUSY_RED), text("l3", `${span(x.end - s.now)} left`, 71, 7, BUSY_RED, { align: "top_right" })],
       led: BUSY_RED,
     };
   }
   if (s.browsed !== null) {
     // A card picked with the wheel: what, when, and on the bottom row where it sits in its day.
     const x = s.browsed;
-    const when = x.allDay ? `${dayLabel(x.start, s.now, s.offset)}, all day` : `${dayLabel(x.start, s.now, s.offset)} ${hm(x.start, s.offset)}-${hm(x.end, s.offset)}`;
-    const elements = [logo(x), title(x.title, WHITE), text("l2", when, TEXT_X, 6, GREY, { width: FRONT_W - TEXT_X, ...SCROLL })];
+    const day = dayLabel(x.start, s.now, s.offset, s.zone?.localOffset(x.start));
+    const when = x.allDay ? `${day}, all day` : `${day} ${clock(x.start)}-${clock(x.end)}`;
+    const elements = [...card(x), text("l2", when, TEXT_X, 6, GREY, { width: FRONT_W - TEXT_X, ...SCROLL })];
     if (!x.allDay) elements.push(picture("tl", timelineXpm(s.agenda, s.now, s.offset, 1, x), 0, 15, "front", 0));
     return { elements, led: null };
   }
@@ -300,16 +310,67 @@ function backRect(id: string, x: number, y: number, width: number, height: numbe
   return { id, type: "rectangle", display: "back", x, y, width, height, fill: "solid", fill_colors: [color], border_width: 0, z_index: 1 } as Element;
 }
 
+const CALENDARS_PER_PAGE = 4;
+
+export function lastCalendarPage(count: number): number {
+  return Math.max(0, Math.ceil(count / CALENDARS_PER_PAGE) - 1);
+}
+
+export function savedCalendarsFrame(entries: readonly CalendarLabel[], page: number, day: number, readable = true): Element[] {
+  if (!readable) return [backText("cal_title", "Saved calendars", 0, 0, BACK_WHITE),
+    backText("cal_error", "Could not read the list", 0, 25, BACK_LIGHT), backText("cal_keys", "Back to agenda", 0, 65, BACK_LIGHT)];
+  const first = Math.min(Math.max(0, page), lastCalendarPage(entries.length)) * CALENDARS_PER_PAGE;
+  const visible = entries.slice(first, first + CALENDARS_PER_PAGE);
+  const elements = [backText("cal_title", "Saved calendars", 0, 0, BACK_WHITE)];
+  const range = entries.length > CALENDARS_PER_PAGE ? `${first + 1}-${first + visible.length}/${entries.length}` : String(entries.length);
+  elements.push({ ...backText("cal_count", range, BACK_W - 1, 0, BACK_LIGHT), align: "top_right" } as Element);
+  if (!visible.length) elements.push(backText("cal_empty", "Add in web settings", 0, 25, BACK_LIGHT));
+  visible.forEach((entry, row) => {
+    const y = 15 + 12 * row;
+    elements.push(picture("cal_icon" + row, logoXpm(entry.vendor, day, entry.emoji), 0, y + 1, "back"));
+    elements.push({ ...backText("cal_name" + row, `${first + row + 1}. ${entry.name}`, 12, y, BACK_WHITE, BACK_W - 12), ...SCROLL } as Element);
+  });
+  elements.push(backText("cal_keys", entries.length > CALENDARS_PER_PAGE ? "Turn for pages   Back to exit" : "Back to agenda", 0, 65, BACK_LIGHT));
+  return elements;
+}
+
 export interface BackState {
   now: number;
   offset: number;
+  zone?: ZoneResolver;
   agenda: readonly Instance[];
   showAllDay: boolean;
   notice: string;
   updated: number;
   /** The instance the wheel is on, to mark it. */
   browsed: Instance | null;
-  vendors: readonly Vendor[];
+  vendors: readonly CalendarStyle[];
+  availability?: Availability;
+}
+
+function freeText(a: Availability, now: number, offset: number) {
+  if (a.kind !== "block") {
+    const messages = { unknown: { headline: "AVAILABILITY", detail: "UNKNOWN", summary: "Availability unknown" },
+      none: { headline: "NO FREE BLOCK", detail: "NEXT 7 DAYS", summary: "No free block in the next 7 days" },
+      settings: { headline: "SET WORK HOURS", detail: "IN SETTINGS", summary: "Choose working days and hours" } };
+    return messages[a.kind];
+  }
+  const today = dayLabel(a.start, now, offset, a.startOffset);
+  const start = hm(a.start, a.startOffset);
+  const end = hm(a.end, a.endOffset);
+  const bounded = a.boundary === "coverage" || a.boundary === "horizon";
+  const minutes = Math.floor((a.end - a.start) / MIN);
+  const duration = (minutes < 60 ? `${minutes}m` : span(minutes * MIN)) + (bounded ? "+" : "");
+  return { headline: a.start <= now ? `FREE ${duration}` : `FREE AT ${start}`,
+    detail: a.start <= now ? `${bounded ? "THROUGH" : "UNTIL"} ${end}` : `${today.toUpperCase()} ${duration}`,
+    summary: `Free ${today} ${start}-${end}` };
+}
+
+/** The outward-facing free block contains timing only. The rear's meeting title is never sent here. */
+export function freeFrame(a: Availability, now: number, offset: number): Element[] {
+  const { headline, detail } = freeText(a, now, offset);
+  return [text("f_head", headline, 1, 0, a.kind === "block" ? FREE_GREEN : WHITE, { width: 70 }),
+    text("f_when", detail, 1, 7, GREY, { width: 70 })];
 }
 
 // The back's rows in `normal` (measured on the bar 23.11: "10:00" 25 px, "all day" 32, capitals on rows 2..8 of the line).
@@ -321,35 +382,50 @@ const TITLE_X = 50;
 
 /** Rows of the agenda from the meeting under way on, with a header line for each new day. */
 export function backFrame(s: BackState): Element[] {
-  const elements: Element[] = [backText("b_date", longDate(s.now, s.offset), 0, 0, BACK_WHITE)];
+  const today = local(s.now, s.offset);
+  const elements: Element[] = [backText("b_date", longDate(today), 0, 0, BACK_WHITE)];
   if (s.updated > 0) {
     const ago = Math.max(0, Math.round((s.now - s.updated) / MIN));
     elements.push({ ...backText("b_upd", ago < 1 ? "just now" : ago < 60 ? `${ago} min ago` : `${Math.round(ago / 60)} h ago`, BACK_W - 2, 0, BACK_GREY), align: "top_right" } as Element);
   }
   const list = s.agenda.filter((x) => x.end > s.now && (s.showAllDay || !x.allDay));
-  const ROWS = s.notice !== "" ? 4 : 5;
+  if (s.availability) {
+    const a = s.availability;
+    let { summary } = freeText(a, s.now, s.offset);
+    if (a.kind === "block") {
+      const reason = a.meeting ? calendarView(a.meeting, s.vendors, "back").title || "(no title)" :
+        a.boundary === "workday" ? "End of workday" : a.boundary === "coverage" ? "Later availability unknown" : "End of 7-day search";
+      summary += " / " + reason;
+    }
+    elements.push({ ...backText("b_free", summary, 0, FIRST_ROW, BACK_WHITE, BACK_W), ...SCROLL } as Element);
+  }
+  const first = FIRST_ROW + (s.availability ? ROW_H : 0);
+  const ROWS = (s.notice !== "" ? 4 : 5) - (s.availability ? 1 : 0);
   let row = 0;
   let day = dayIndex(s.now, s.offset);
   for (let i = 0; i < list.length && row < ROWS; i += 1) {
     const x = list[i];
-    const d = Math.max(day, dayIndex(x.start, s.offset));
+    const eventOffset = s.zone?.localOffset(x.start) ?? s.offset;
+    const d = Math.max(day, dayIndex(x.start, eventOffset));
     if (d !== day) {
       day = d;
       if (row >= ROWS - 1) break;
-      elements.push(backText(`b_h${row}`, dayLabel(x.start, s.now, s.offset), 0, FIRST_ROW + row * ROW_H, BACK_GREY));
+      elements.push(backText(`b_h${row}`, dayLabel(x.start, s.now, s.offset, eventOffset), 0, first + row * ROW_H, BACK_GREY));
       row += 1;
     }
-    const y = FIRST_ROW + row * ROW_H;
+    const y = first + row * ROW_H;
     const on = x.start <= s.now && !x.allDay;
     const marked = s.browsed !== null && s.browsed.start === x.start && s.browsed.uid === x.uid;
     if (on || marked) elements.push(backRect(`b_m${row}`, 0, y + 2, 2, 7, BACK_WHITE));
-    elements.push(picture(`b_g${row}`, logoXpm(s.vendors[x.source] || "other"), 3, y + 1, "back"));
-    elements.push(backText(`b_t${row}`, x.allDay ? "all day" : hm(x.start, s.offset), TIME_X, y, on ? BACK_WHITE : BACK_GREY));
-    elements.push(backText(`b_n${row}`, x.title === "" ? "(no title)" : x.title, TITLE_X, y, x.free ? BACK_DARK : on ? BACK_WHITE : BACK_LIGHT, BACK_W - TITLE_X));
+    const view = calendarView(x, s.vendors, "back");
+    elements.push(picture(`b_g${row}`, logoXpm(view.vendor, today.getUTCDate(), view.icon), 3, y + 1, "back"));
+    elements.push(backText(`b_t${row}`, x.allDay ? "all day" : hm(x.start, eventOffset), TIME_X, y, on ? BACK_WHITE : BACK_GREY));
+    elements.push(backText(`b_n${row}`, view.title || "(no title)", TITLE_X, y, x.free ? BACK_DARK : on ? BACK_WHITE : BACK_LIGHT, BACK_W - TITLE_X));
     row += 1;
   }
-  if (list.length === 0) elements.push(backText("b_none", "Nothing more this week", 0, FIRST_ROW, BACK_GREY));
+  if (list.length === 0) elements.push(backText("b_none", "Nothing more this week", 0, first, BACK_GREY));
   // A long notice runs along its line rather than being cut.
   if (s.notice !== "") elements.push({ ...backText("b_note", s.notice, 0, NOTICE_Y, BACK_GREY, BACK_W), ...SCROLL } as Element);
+  else elements.push(backText("b_calendars", "Start for saved calendars", 0, 69, BACK_GREY));
   return elements;
 }

@@ -1,0 +1,175 @@
+/* The firmware owns these fields and keeps their values for the on-device settings. */
+[data-id="apps-section-app.mrlunev.ical_calendar-settings"][data-ical-managed] [data-id="app-settings-group-manage_calendars"] {
+  display: none !important;
+}
+
+.ical-manager {
+  --ical-surface: color-mix(in oklab, var(--ui-bg-accented, #d4d4d4) 25%, transparent);
+  container-type: inline-size;
+  color: var(--ui-text, #303030);
+  padding-block: .75rem .5rem;
+}
+.dark .ical-manager {
+  --ical-surface: color-mix(in oklab, var(--ui-bg-elevated, #262626) 75%, transparent);
+}
+.ical-manager [hidden] { display: none !important; }
+.ical-manager :is(button, input, select):focus-visible {
+  outline: 2px solid var(--ui-primary, #2671df);
+  outline-offset: 2px;
+}
+.ical-manager button, .ical-manager select, .ical-manager .ical-switch { cursor: pointer; }
+.ical-manager :disabled { cursor: default; opacity: .55; }
+.ical-manager button, .ical-manager input, .ical-manager select { font-family: inherit; }
+
+.ical-manager .ical-header, .ical-manager .ical-buttons, .ical-manager .ical-actions,
+.ical-manager .ical-heading, .ical-manager .ical-identity { display: flex; align-items: center; }
+.ical-manager .ical-header {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+  padding: 0 .25rem .6rem;
+}
+.ical-manager .ical-heading { flex-wrap: wrap; gap: .45rem; font-size: 1rem; font-weight: 550; }
+.ical-manager .ical-count { color: var(--ui-text-muted, #606060); font-weight: 400; font-variant-numeric: tabular-nums; }
+.ical-manager .ical-buttons { gap: .5rem; flex-wrap: wrap; }
+.ical-manager .ical-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .4rem;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: .4rem .85rem;
+  min-height: 2.25rem;
+  font-size: .875rem;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  background: var(--ui-bg-elevated, #ebebeb);
+  color: var(--ui-text-highlighted, #141414);
+}
+.ical-manager .ical-primary { background: var(--ui-bg-inverted, #191919); color: var(--ui-text-inverted, #fff); }
+.ical-manager .ical-quiet { background: transparent; color: var(--ui-text-muted, #606060); }
+.ical-manager .ical-btn:hover:enabled { box-shadow: inset 0 0 0 1px currentColor; }
+.ical-manager .ical-add::before { content: "+" / ""; font-size: 1.15rem; line-height: 1; font-weight: 400; }
+.ical-manager .ical-refresh { padding: .4rem; width: 2.25rem; }
+.ical-manager .ical-refresh::before { content: "↻" / ""; font-size: 1.35rem; line-height: 1; }
+.ical-manager .ical-status, .ical-manager .ical-description {
+  color: var(--ui-text-muted, #606060);
+  font-size: .875rem;
+  line-height: 1.45;
+}
+.ical-manager .ical-status { padding: 0 .25rem .6rem; }
+
+.ical-manager .ical-list, .ical-manager .ical-fields { display: grid; gap: .25rem; }
+.ical-manager .ical-list { list-style: none; padding: 0; margin: 0; }
+.ical-manager .ical-row, .ical-manager .ical-field {
+  padding: .9rem 1rem;
+  background: var(--ical-surface);
+  border-radius: .75rem;
+}
+.ical-manager .ical-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  width: 100%;
+  min-height: 3.75rem;
+  text-align: start;
+}
+.ical-manager button.ical-row:hover { background: var(--ui-bg-elevated, #ebebeb); }
+.ical-manager .ical-identity { flex: 1; gap: .75rem; min-width: 0; }
+.ical-manager .ical-identity > :last-child { flex: 1; min-width: 0; }
+.ical-manager .ical-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 2.5rem;
+  height: 2.5rem;
+  border-radius: .65rem;
+  background: var(--ui-bg, #fff);
+  font-size: 1.25rem;
+}
+.ical-manager .ical-calendar-glyph {
+  width: 1.1rem;
+  height: 1rem;
+  border: 1.5px solid currentColor;
+  border-radius: .2rem;
+  color: var(--ui-text-muted, #606060);
+}
+.ical-manager .ical-calendar-glyph::before { content: ""; display: block; margin-top: .2rem; border-top: 1.5px solid; }
+.ical-manager .ical-name { display: block; color: var(--ui-text-highlighted, #141414); font-size: 1rem; font-weight: 500; overflow-wrap: anywhere; }
+.ical-manager .ical-provider { display: block; color: var(--ui-text-muted, #606060); font-size: .8125rem; }
+.ical-manager button.ical-row::after, .ical-manager .ical-select::after {
+  content: "";
+  width: .45rem;
+  height: .45rem;
+  border: solid var(--ui-text-muted, #606060);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+  flex: none;
+}
+.ical-manager .ical-row::after { margin-inline-end: .2rem; }
+
+.ical-manager fieldset { display: block; min-width: 0; padding: 0; margin: 0; border: 0; }
+.ical-manager .ical-legend { width: 100%; padding: .1rem .25rem .7rem; font-size: 1rem; font-weight: 500; overflow-wrap: anywhere; }
+.ical-manager .ical-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(9rem, 14rem);
+  align-items: center;
+  gap: .3rem 1.25rem;
+  min-height: 3.5rem;
+}
+.ical-manager .ical-label { display: block; color: var(--ui-text, #303030); font-size: 1rem; }
+.ical-manager .ical-description { margin-top: .125rem; }
+.ical-manager .ical-control {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: .4rem .65rem;
+  min-height: 2.15rem;
+  color: var(--ui-text-highlighted, #141414);
+  background: var(--ui-bg, #fff);
+  border: 1px solid var(--ui-border-accented, #ccc);
+  border-radius: .5rem;
+  font-size: .875rem;
+  line-height: 1.35;
+}
+.ical-manager .ical-select { position: relative; }
+.ical-manager .ical-select select {
+  appearance: none;
+  padding-inline-end: 1.65rem;
+  background: var(--ui-bg-elevated, #ebebeb);
+  border-color: transparent;
+}
+.ical-manager .ical-select::after { position: absolute; pointer-events: none; inset-inline-end: .75rem; top: 40%; transform: rotate(45deg); }
+.ical-manager .ical-switch { display: inline-grid; position: relative; justify-self: end; width: 2.75rem; min-height: 2rem; align-items: center; }
+.ical-manager .ical-switch input { position: absolute; z-index: 1; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
+.ical-manager .ical-track { display: flex; align-items: center; height: 1.5rem; padding: .125rem; border-radius: 999px; background: var(--ui-bg-accented, #bcbcbc); }
+.ical-manager .ical-track::after { content: ""; width: 1.25rem; height: 1.25rem; border-radius: 50%; background: white; box-shadow: 0 1px 3px #0003; }
+.ical-manager .ical-switch input:checked + .ical-track { background: var(--ui-color-primary-500, #2b7fff); }
+.ical-manager .ical-switch input:checked + .ical-track::after { margin-inline-start: auto; }
+.ical-manager .ical-switch input:focus-visible + .ical-track { outline: 2px solid var(--ui-primary, #2671df); outline-offset: 2px; }
+.ical-manager .ical-switch input:disabled + .ical-track { opacity: .55; }
+
+.ical-manager .ical-actions { justify-content: flex-end; flex-wrap: wrap; gap: .5rem; padding: .8rem .25rem .25rem; }
+.ical-manager .ical-actions .ical-remove { margin-inline-end: auto; }
+.ical-manager .ical-remove { color: var(--ui-text-highlighted, #141414); background: transparent; border-color: var(--ui-border-accented, #ccc); }
+.ical-manager .ical-confirm { padding: 1rem; border: 1px solid var(--ui-border-accented, #ccc); border-radius: .75rem; background: var(--ical-surface); }
+.ical-manager .ical-confirm p { margin-bottom: .7rem; font-weight: 500; }
+.ical-manager .ical-danger { background: var(--ui-color-error-700, #b91c33); color: #fff; }
+.ical-manager .ical-feedback { margin-top: .65rem; padding: .5rem .75rem; border-inline-start: 2px solid var(--ui-border-accented, #ccc); font-size: .875rem; }
+.ical-manager .ical-feedback[data-tone="success"] { border-color: var(--ui-success, #128243); }
+.ical-manager .ical-feedback[data-tone="error"] { border-color: var(--ui-error, #bd263d); }
+.ical-manager .ical-pending:not(:empty) { margin-top: .5rem; }
+@container (max-width: 31rem) {
+  .ical-manager .ical-field:not(.ical-boolean) { grid-template-columns: minmax(0, 1fr); gap: .55rem; }
+  .ical-manager .ical-boolean { grid-template-columns: minmax(0, 1fr) auto; }
+  .ical-manager .ical-header { gap: .35rem; }
+  .ical-manager .ical-field .ical-control { font-size: 1rem; }
+}
+@container (max-width: 24rem) {
+  .ical-manager .ical-header { padding-inline: 0; gap: .25rem; }
+  .ical-manager .ical-header .ical-buttons, .ical-manager .ical-heading { gap: .25rem; }
+  .ical-manager .ical-add { gap: .2rem; padding-inline: .6rem; }
+  .ical-manager .ical-refresh { width: 2rem; }
+}

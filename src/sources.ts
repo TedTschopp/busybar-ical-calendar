@@ -4,15 +4,27 @@
  * parsing is the same for all.
  */
 
+import type { Emoji } from "./emoji.ts";
+
 export type Vendor = "microsoft" | "google" | "apple" | "proton" | "fastmail" | "other";
 
-export interface Source {
-  /** 0..2, the place in the settings. */
-  index: number;
+export interface Calendar {
   url: string;
   name: string;
   alerts: boolean;
+  emoji?: Emoji;
+  privateFront?: boolean;
+  /** Absent means inherit the app's reminder lead time. */
+  lead?: number;
+  visualOnly?: boolean;
+}
+
+export interface Source extends Calendar {
+  /** Position in the current calendar list. Cached events are reindexed by feed URL when it changes. */
+  index: number;
   vendor: Vendor;
+  /** The saved-list view can use the feed's own title until the user gives it a name. */
+  usePublishedName?: boolean;
 }
 
 /** webcal:// is https:// for anything that is not a calendar app; spaces around a pasted link go. */
@@ -21,6 +33,21 @@ export function normalizeUrl(raw: string): string {
   if (/^webcals?:\/\//i.test(url)) return "https://" + url.replace(/^webcals?:\/\//i, "");
   if (!/^https?:\/\//i.test(url) && url !== "") return "https://" + url;
   return url;
+}
+
+/** Shared with the web panel. Validate the host without rewriting a signed path or query. */
+export function validSubscriptionLink(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const raw = value.trim();
+  if (!raw || /[\s\\\x00-\x1f\x7f]/.test(raw)) return false;
+  const scheme = /^([a-z][a-z\d+.-]*):\/\//i.exec(raw);
+  if (scheme && !/^(https?|webcals?)$/i.test(scheme[1])) return false;
+  // A bare host can include a numeric port or be the built-in "demo" feed.
+  if (!scheme && /^[a-z][a-z\d+.-]*:(?!\d+(?:[/?#]|$))/i.test(raw)) return false;
+  const address = scheme ? raw.slice(scheme[0].length) : raw;
+  if (!address || /^[/?#]/.test(address)) return false;
+  try { return !!new URL("https://" + address).hostname; }
+  catch { return false; }
 }
 
 export function vendorOf(url: string): Vendor {

@@ -2,15 +2,16 @@
 // The frames come from the app's own frontFrame/backFrame (src/screens.ts) fed with made-up data; the bar draws them
 // as a host draw at priority 60 over the running app, and /api/screen reads them back.
 //   node tools/render-states.mjs . <out folder>   (the bar on USB at 10.0.4.20, firmware 1.4.1, the iCal Calendar app running)
+//   node tools/render-states.mjs . screenshots --catalog   (public examples at native and README sizes)
 import { writeFileSync, mkdirSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const [repo, out] = process.argv.slice(2);
+const [repo, out, mode] = process.argv.slice(2);
 const BAR = "http://10.0.4.20";
 const NAME = "figma.calendar_states";
-const { frontFrame, backFrame } = await import(pathToFileURL(path.join(repo, "src/screens.ts")).href);
+const { frontFrame, backFrame, freeFrame, savedCalendarsFrame } = await import(pathToFileURL(path.join(repo, "src/screens.ts")).href);
 mkdirSync(out, { recursive: true });
 
 const MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -117,6 +118,53 @@ async function grab(display) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const clear = () => api("DELETE", `/api/display/draw?application_name=${NAME}`).catch(() => {});
+async function captureCatalog() {
+  const { buildTimeline, homeScroll, timelineFrame } = await import(pathToFileURL(path.join(repo, "src/timeline.ts")).href);
+  const calendars = [
+    { name: "Work", vendor: "microsoft", emoji: "briefcase" },
+    { name: "Family", vendor: "apple", emoji: "house", privateFront: true },
+    { name: "Rehearsals", vendor: "google", emoji: "music" },
+  ];
+  const review = ev(0, "Design review", at(0, 10), at(0, 10, 30));
+  const lunch = ev(1, "Family lunch", at(0, 12), at(0, 13));
+  const rehearsal = ev(2, "Choir practice", at(0, 15), at(0, 16));
+  const events = [review, lunch, rehearsal];
+  const now = at(0, 9, 15);
+  const opening = { kind: "block", start: now, end: review.start, startOffset: 0, endOffset: 0, boundary: "meeting", meeting: review };
+  const warning = (time, instance, kind) => frontFrame(front(time, {
+    agenda: events, vendors: calendars, alert: { kind, instance, key: kind },
+  })).elements;
+  buildTimeline({ agenda: events, dayStart: D0, offset: 0, days: 7, vendors: calendars, marks: true, allDay: true });
+  const timeline = timelineFrame(homeScroll(at(0, 10, 9)), at(0, 10, 9), true);
+  const views = [
+    ["front-1", timeline.want.map(item => item.make())],
+    ["front-2", warning(at(0, 9, 50), review, "soon")],
+    ["front-3", freeFrame(opening, now, 0)],
+    ["front-4", warning(lunch.start, lunch, "now")],
+    ["back-1", backFrame(back(now, { agenda: events, vendors: calendars, availability: opening }))],
+    ["back-2", savedCalendarsFrame(calendars, 0, 24)],
+  ];
+  try {
+    for (const [name, elements] of views) {
+      const display = name.split("-")[0];
+      const isFront = display === "front";
+      const ground = { id: "docs_ground", type: "rectangle", display, x: 0, y: 0,
+        width: isFront ? 72 : 160, height: isFront ? 16 : 80, fill: "solid", fill_colors: ["#000000FF"], border_width: 0, z_index: 0 };
+      await clear();
+      await api("POST", "/api/display/draw", { application_name: NAME, priority: 60,
+        elements: [ground, ...elements.map(el => ({ ...el, z_index: (el.z_index || 0) + 1 }))] });
+      await sleep(600);
+      const g = await grab(display);
+      const scale = isFront ? 8 : 4;
+      writeFileSync(path.join(out, name + ".png"), png(g.w, g.h, g.at, 1));
+      writeFileSync(path.join(out, `${name}@${scale}x.png`), png(g.w, g.h, g.at, scale));
+    }
+  } finally { await clear(); }
+}
+if (mode === "--catalog") {
+  await captureCatalog();
+  process.exit(0);
+}
 const index = [];
 let n = 0;
 for (const s of states) {

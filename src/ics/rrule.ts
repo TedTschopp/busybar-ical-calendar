@@ -59,7 +59,8 @@ export function parseRule(text: string): Rule | null {
   }
   const freq = map.FREQ;
   if (freq !== "DAILY" && freq !== "WEEKLY" && freq !== "MONTHLY" && freq !== "YEARLY") return null;
-  if (map.BYYEARDAY !== undefined || map.BYWEEKNO !== undefined || map.BYHOUR !== undefined) return null;
+  if (map.BYYEARDAY !== undefined || map.BYWEEKNO !== undefined || map.BYHOUR !== undefined ||
+      map.BYMINUTE !== undefined || map.BYSECOND !== undefined) return null;
   let until = Infinity;
   let untilIsUtc = false;
   const u = map.UNTIL;
@@ -221,7 +222,7 @@ function periodsBefore(rule: Rule, startDayWall: number, wall: number): number {
  * already widened by the caller for zones and the event's length).
  * `toInstant` turns a wall time of this event into an instant, for a UTC UNTIL.
  */
-export function expand(rule: Rule, startWall: number, from: number, to: number, toInstant: (wall: number) => number): number[] {
+export function expand(rule: Rule, startWall: number, from: number, to: number, toInstant: (wall: number) => number, onLimit?: () => void): number[] {
   const timeOfDay = ((startWall % DAY) + DAY) % DAY;
   const startDay = startWall - timeOfDay;
   const out: number[] = [];
@@ -242,6 +243,7 @@ export function expand(rule: Rule, startWall: number, from: number, to: number, 
     // A period that picked nothing can still be followed by ones that do; only the window's end stops the walk.
     if (days.length === 0 && periodStart(rule, startDay, p) > to) return out;
   }
+  onLimit?.();
   return out;
 }
 

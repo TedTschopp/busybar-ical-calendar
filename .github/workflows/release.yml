@@ -1,6 +1,3 @@
-# Tag 0.1.0 → release with <id>-<version>.tgz attached, whether the tag is pushed from a console or made by a release in the GitHub UI.
-# The tag must match the version in src/appmeta/manifest.json, and the manifest must carry an api_version.
-
 name: Release
 
 on:
@@ -14,63 +11,42 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
-
       - uses: actions/setup-node@v6
         with:
           node-version-file: .nvmrc
           cache: npm
-
       - run: npm ci
-
-      - name: Read the manifest
-        id: manifest
-        run: |
-          version=$(jq -er .version src/appmeta/manifest.json)
-          id=$(jq -er .id src/appmeta/manifest.json)
-          name=$(jq -er .name src/appmeta/manifest.json)
-          api_version=$(jq -r '.api_version // empty' src/appmeta/manifest.json)
-          if [ "$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::tag $GITHUB_REF_NAME, manifest $version"
-            exit 1
-          fi
-          if [ -z "$api_version" ]; then
-            echo "::error::src/appmeta/manifest.json has no api_version"
-            exit 1
-          fi
-          echo "archive=$id-$version.tgz" >> "$GITHUB_OUTPUT"
-          # The app's details, put at the top of the release notes.
-          {
-            echo "## App details"
-            echo
-            echo "- Name: $name"
-            echo "- ID: $id"
-            echo "- Version: $version"
-            echo "- API version: $api_version"
-          } > "$RUNNER_TEMP/details.md"
-
       - run: npm run typecheck
+      - run: npm test
 
-      - run: npm run build -- --tgz-name "{id}-{version}.tgz"
+      - name: Build the app and the USB installer
+        run: |
+          test "$(jq -er .version src/appmeta/manifest.json)" = "$GITHUB_REF_NAME"
+          jq -e '.api_version | length > 0' src/appmeta/manifest.json >/dev/null
+          npm run build -- --tgz-name "{id}-{version}.tgz"
+          id=$(jq -er .id src/appmeta/manifest.json)
+          archive="dist/$id-$GITHUB_REF_NAME.tgz"
+          tar -tzf "$archive" > "$RUNNER_TEMP/archive-files"
+          grep -Fx "$id/resources/saved-calendars.html" "$RUNNER_TEMP/archive-files"
+          test "$(node dist/install-ical-calendar.mjs --version)" = "$GITHUB_REF_NAME"
+          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
 
-      # A release made from the UI already exists by the time the tag push gets here: attach the archive to it and keep whatever notes were written by hand, below the app's details.
-      - name: Publish the release
+      - name: Publish the release and both downloads
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" \
-              "dist/${{ steps.manifest.outputs.archive }}" \
-              --clobber
-            gh release view "$GITHUB_REF_NAME" --json body --jq .body > "$RUNNER_TEMP/body.md"
-            # A re-run finds the details already there.
-            if ! grep -q "^## App details" "$RUNNER_TEMP/body.md"; then
-              { cat "$RUNNER_TEMP/details.md"; echo; cat "$RUNNER_TEMP/body.md"; } > "$RUNNER_TEMP/notes.md"
-              gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
+          installer=dist/install-ical-calendar.mjs
+          if gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/assets"; then
+            if grep -Fxq "$(basename "$ARCHIVE")" "$RUNNER_TEMP/assets" && grep -Fxq "$(basename "$installer")" "$RUNNER_TEMP/assets"; then
+              exit 0
             fi
+            gh release upload "$GITHUB_REF_NAME" "$ARCHIVE" "$installer" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" \
-              "dist/${{ steps.manifest.outputs.archive }}" \
-              --title "$GITHUB_REF_NAME" \
-              --notes-file "$RUNNER_TEMP/details.md" \
-              --generate-notes
+            notes="$RUNNER_TEMP/release-notes.md"
+            awk -v tag="$GITHUB_REF_NAME" '$1 == "##" { selected = ($2 == tag); next } selected { print }' CHANGELOG.md > "$notes"
+            if ! grep -q '[^[:space:]]' "$notes"; then
+              echo 'Connect the bar over USB and run `node install-ical-calendar.mjs` with Node.js 24 to install the app and its web manager.' > "$notes"
+            fi
+            gh release create "$GITHUB_REF_NAME" "$ARCHIVE" "$installer" --verify-tag \
+              --title "iCal Calendar $GITHUB_REF_NAME" --notes-file "$notes"
           fi
